@@ -69,7 +69,7 @@ func longTerm(ctx context.Context, p *media.PCM, k float64) ([]Finding, error) {
 		mu   sync.Mutex
 		accs []*acc
 	)
-	err := parallel(ctx, frames, func() func(int) error {
+	err := Parallel(ctx, frames, func() func(int) error {
 		a := &acc{hist: make([]histogram, bins), mean: make([]float64, bins)}
 		mu.Lock()
 		accs = append(accs, a)
@@ -237,7 +237,7 @@ func events(ctx context.Context, p *media.PCM, k float64) ([]Finding, error) {
 	nb := len(bands)
 	pow := make([]float32, frames*nb)
 	const chunk = 64
-	err := parallel(ctx, (frames+chunk-1)/chunk, func() func(int) error {
+	err := Parallel(ctx, (frames+chunk-1)/chunk, func() func(int) error {
 		sp, rd := dsp.NewSpectrum(n, "hann"), p.NewReader()
 		raw, mono, x := make([]float32, n*p.Channels), make([]float32, n), make([]float64, n/2+1)
 		return func(c int) error {
@@ -263,7 +263,7 @@ func events(ctx context.Context, p *media.PCM, k float64) ([]Finding, error) {
 	}
 
 	excess := make([]float32, frames*nb) // dB above the threshold
-	err = parallel(ctx, nb, func() func(int) error {
+	err = Parallel(ctx, nb, func() func(int) error {
 		return func(b int) error { score(pow, excess, frames, nb, b, int(60/dt), k); return nil }
 	})
 	if err != nil {

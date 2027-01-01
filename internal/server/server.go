@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +28,8 @@ import (
 const maxUpload = 4 << 30
 
 type server struct {
-	store *Store
+	store  *Store
+	remote bool
 }
 
 type httpError struct {
@@ -44,7 +46,7 @@ func bad(format string, a ...any) error {
 // New builds the HTTP handler. Unless remote is set only loopback host names
 // are served, which defeats DNS rebinding.
 func New(store *Store, static fs.FS, remote bool) http.Handler {
-	s := &server{store}
+	s := &server{store, remote}
 	mux := http.NewServeMux()
 	handle := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +82,17 @@ func New(store *Store, static fs.FS, remote bool) http.Handler {
 	handle("GET /api/tracks/{id}/export.wav", s.export)
 	handle("GET /api/tracks/{id}/spectrogram", s.spectrogram)
 	handle("GET /api/tracks/{id}/waveform", s.waveform)
+	handle("POST /api/tracks/{id}/process", s.process)
+	handle("GET /api/tracks/{id}/spectrum", s.spectrum)
+	handle("GET /api/tracks/{id}/similar", s.similar)
+	handle("GET /api/tracks/{id}/authenticity", s.authenticity)
+	handle("POST /api/tracks/{id}/extract", s.extract)
+	handle("GET /api/tracks/{id}/mains", s.mains)
+	handle("GET /api/tracks/{id}/music", s.music)
+	handle("GET /api/tracks/{id}/compare", s.compare)
+	handle("GET /api/tracks/{id}/image.png", s.image)
+	handle("POST /mcp", s.mcp)
+	handle("GET /mcp", s.mcpOther)
 	files := http.FileServerFS(static)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
@@ -111,7 +124,7 @@ func guard(next http.Handler, remote bool) http.Handler {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -240,7 +253,7 @@ func (s *server) report(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	b, err := os.ReadFile(s.store.path(t.ID, "report.json"))
+	b, err := s.store.report(t.ID)
 	if err != nil {
 		return err
 	}
@@ -252,13 +265,14 @@ func (s *server) audio(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	p, err := s.store.Open(t.ID)
+	signal := r.URL.Query().Get("signal")
+	p, err := s.store.OpenSignal(t.ID, signal)
 	if err != nil {
 		return err
 	}
 	defer p.Close()
 	w.Header().Set("Content-Type", "audio/wav")
-	w.Header().Set("ETag", `"`+t.ID+`"`)
+	w.Header().Set("ETag", `"`+t.ID+signal+`"`)
 	http.ServeContent(w, r, "", t.Created, p.NewWAV())
 	return nil
 }
@@ -300,7 +314,7 @@ func view(q url.Values, dur float64) (v analysis.View, err error) {
 }
 
 func (s *server) open(r *http.Request) (*media.PCM, analysis.View, error) {
-	p, err := s.store.Open(r.PathValue("id"))
+	p, err := s.store.OpenSignal(r.PathValue("id"), r.URL.Query().Get("signal"))
 	if err != nil {
 		return nil, analysis.View{}, err
 	}
@@ -371,8 +385,8 @@ func passBands(q url.Values) ([]dsp.Range, bool, error) {
 	return out, true, nil
 }
 
-// export streams the selected time range, optionally band filtered, as a
-// 24 bit WAV.
+// export streams the selected time range, optionally band filtered, as a WAV
+// of 24 bit, or 32 bit float that keeps levels above full scale.
 func (s *server) export(w http.ResponseWriter, r *http.Request) error {
 	t, err := s.store.Get(r.PathValue("id"))
 	if err != nil {
@@ -381,6 +395,14 @@ func (s *server) export(w http.ResponseWriter, r *http.Request) error {
 	pass, filtered, err := passBands(r.URL.Query())
 	if err != nil {
 		return err
+	}
+	bits := 24
+	switch r.URL.Query().Get("bits") {
+	case "", "24":
+	case "32":
+		bits = 32
+	default:
+		return bad("bits must be 24 or 32")
 	}
 	p, v, err := s.open(r)
 	if err != nil {
@@ -398,10 +420,10 @@ func (s *server) export(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.Header().Set("Content-Type", "audio/wav")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + " (spectre).wav"}))
-	return writeWAV(w, r, p, from, to, pass, filtered)
+	return writeWAV(w, r, p, from, to, pass, filtered, bits)
 }
 
-func writeWAV(w http.ResponseWriter, r *http.Request, p *media.PCM, from, to int64, pass []dsp.Range, filtered bool) error {
+func writeWAV(w http.ResponseWriter, r *http.Request, p *media.PCM, from, to int64, pass []dsp.Range, filtered bool, bits int) error {
 	h := []float64{1}
 	if filtered {
 		h = dsp.BandFilter(pass, p.Rate, dsp.Taps(p.Rate))
@@ -413,10 +435,10 @@ func writeWAV(w http.ResponseWriter, r *http.Request, p *media.PCM, from, to int
 	at := from + skip/2 - skip
 	raw := make([]float32, conv.Block*p.Channels)
 	z := make([]complex128, conv.Block)
-	out := make([]byte, 0, len(raw)*3)
+	out := make([]byte, 0, len(raw)*bits/8)
 	left := to - from
-	w.Header().Set("Content-Length", strconv.FormatInt(44+left*int64(3*p.Channels), 10))
-	if _, err := w.Write(media.WAVHeader(p.Rate, p.Channels, 24, left)); err != nil {
+	w.Header().Set("Content-Length", strconv.FormatInt(44+left*int64(bits/8*p.Channels), 10))
+	if _, err := w.Write(media.WAVHeader(p.Rate, p.Channels, bits, left)); err != nil {
 		return err
 	}
 	for left > 0 {
@@ -445,9 +467,9 @@ func writeWAV(w http.ResponseWriter, r *http.Request, p *media.PCM, from, to int
 				break
 			}
 			left--
-			out = pcm24(out, real(v))
+			out = sample(out, real(v), bits)
 			if p.Channels == 2 {
-				out = pcm24(out, imag(v))
+				out = sample(out, imag(v), bits)
 			}
 		}
 		if _, err := w.Write(out); err != nil {
@@ -457,7 +479,13 @@ func writeWAV(w http.ResponseWriter, r *http.Request, p *media.PCM, from, to int
 	return nil
 }
 
-func pcm24(b []byte, v float64) []byte {
+func sample(b []byte, v float64, bits int) []byte {
+	if bits == 32 {
+		return binary.LittleEndian.AppendUint32(b, math.Float32bits(float32(v)))
+	}
+	if bits == 16 {
+		return binary.LittleEndian.AppendUint16(b, uint16(int16(max(-32768, min(32767, math.Round(v*32768))))))
+	}
 	x := int32(max(-1<<23, min(1<<23-1, math.Round(v*(1<<23)))))
 	return append(b, byte(x), byte(x>>8), byte(x>>16))
 }

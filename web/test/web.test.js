@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bandLayout, design, isFull, passRanges, subtract, union } from '../static/filter.js'
-import { color, fmtHz, fmtTime, freqScale, freqTicks, linearTicks, lut, note, raster, timeTicks, toDB } from '../static/scale.js'
+import { enclose, polygon, spans } from '../static/lasso.js'
+import { color, fmtHz, fmtTime, freqScale, freqTicks, linearTicks, lut, note, peakBias, raster, timeTicks, toDB } from '../static/scale.js'
 
 const gain = (h, rate, f) => {
   let re = 0, im = 0
@@ -72,4 +73,32 @@ test('color map', () => {
   assert.equal(t[0], 0xff000000)
   assert.equal(t[255], 0xffffffff)
   assert.ok(Math.abs(toDB(238)) < 0.01)
+})
+
+test('levels relative to noise', () => {
+  assert.ok(Math.abs(peakBias(1)) < 1e-9 && peakBias(100) > 7 && peakBias(100) < 9)
+  const bins = 513, m = { data: new Uint8Array(bins).fill(68), cols: 1, bins, hz: 24000 / 512 } // -100 dB
+  m.data[256] = 119 // -70 dB at 12 kHz
+  const noise = new Array(bins).fill(-100), h = 200, out = new Uint32Array(h)
+  raster(m, freqScale('linear', 0, 24000), h, Uint32Array.from({ length: 256 }, (_, i) => i), out, noise, 1)
+  const quiet = (out[0] - 100) / 1.7, loud = (Math.max(...out) - 100) / 1.7
+  assert.ok(Math.abs(quiet + peakBias(3)) < 1.5, `${quiet}`)
+  assert.ok(Math.abs(loud - 30 + peakBias(3)) < 1.5, `${loud}`)
+  assert.equal(lut('gray', 0, 40, true)[100], 0xff000000)
+  assert.equal(lut('gray', 0, 40, true)[168], 0xffffffff)
+})
+
+test('lasso', () => {
+  const L = [[1, 500], [3, 500], [3, 3500], [2, 3500], [2, 1500], [1, 1500]]
+  assert.deepEqual(spans(L, 1.5), [[500, 1500]])
+  assert.deepEqual(spans(L, 2.5), [[500, 3500]])
+  assert.deepEqual(spans(L, 4), [])
+  assert.deepEqual(spans([[0, 0], [2, 0], [2, 9], [1, 3], [0, 9]], 0.5), [[0, 6]])
+  assert.equal(enclose([[1, 1], [1, 5], [1, 9]]), null)
+  const p = polygon([{ x: 0, y: 0 }, { x: 800, y: 0 }, { x: 800, y: 600 }], (x, y) => [x, y])
+  assert.ok(p.length > 100 && p.length < 700)
+  const s = enclose(p)
+  assert.deepEqual([s.t0, s.t1, s.f0, s.f1], [0, 800, 0, 600])
+  const long = polygon(Array.from({ length: 50000 }, (_, i) => ({ x: 400 + 300 * Math.cos(i), y: 300 * Math.sin(i) })), (x, y) => [x, y])
+  assert.ok(long.length < 2000)
 })

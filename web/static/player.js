@@ -14,11 +14,13 @@ export class Player {
     this.volume = 1
     this.busy = false
     this.dirty = false
+    this.offset = 0 // position in the recording where the file begins
   }
 
-  load(url) {
+  load(url, offset = 0) {
     this.audio.pause()
     this.audio.src = url
+    this.offset = offset
   }
 
   #start() {
@@ -84,13 +86,16 @@ export class Player {
 
   pause() { this.audio.pause() }
 
-  seek(t) { this.audio.currentTime = t }
+  seek(t) { this.audio.currentTime = Math.max(0, t - this.offset) }
+
+  /** Position of the source, without delays. */
+  get time() { return this.audio.currentTime + this.offset }
 
   /** Position heard now: the source is ahead by the filter and output delay. */
   get position() {
-    const t = this.audio.currentTime
+    const t = this.time
     if (!this.playing || !this.ctx) return t
     const delay = (taps(this.ctx.sampleRate) - 1) / 2 / this.ctx.sampleRate + (this.ctx.outputLatency || 0)
-    return Math.max(0, t - delay * this.audio.playbackRate)
+    return Math.max(this.offset, t - delay * this.audio.playbackRate)
   }
 }

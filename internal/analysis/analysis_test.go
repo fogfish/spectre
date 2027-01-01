@@ -224,6 +224,158 @@ func TestDegenerateInputs(t *testing.T) {
 	}
 }
 
+// engine adds a series of ten harmonics whose fundamental follows f.
+func engine(x []float64, a, t0, t1 float64, f func(t float64) float64) {
+	phase := 0.0
+	for i := int(t0 * rate); i < int(t1*rate); i++ {
+		s := float64(i) / rate
+		phase += 2 * math.Pi * f(s) / rate
+		for h := 1.0; h <= 10; h++ {
+			x[i] += a * min(1, (s-t0)/0.1, (t1-s)/0.1) * math.Sin(h*phase+h*h) / math.Sqrt(h)
+		}
+	}
+}
+
+func vehicle(t *testing.T, x []float64) []Finding {
+	t.Helper()
+	var out []Finding
+	for _, f := range analyze(t, pcm(t, 1, x)).Findings {
+		if f.Kind == "vehicle" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func TestVehicleEngine(t *testing.T) {
+	t.Parallel()
+	x := noise(30)
+	engine(x, 0.02, 10, 20, func(t float64) float64 { return 38 + 1.5*(t-10) })
+	f := vehicle(t, x)
+	if len(f) != 1 || math.Abs(f[0].T0-10) > 0.6 || math.Abs(f[0].T1-20) > 0.6 || f[0].F0 > 38 || f[0].F1 < 300 {
+		t.Errorf("%+v", f)
+	}
+}
+
+func TestVehiclePassingBy(t *testing.T) {
+	t.Parallel()
+	const v, near, at = 30.0, 15.0, 15.0 // m/s, m, s
+	// Noise of tyres alone.
+	quiet, x := noise(30), noise(30)
+	for i := range x {
+		d := math.Hypot(near, v*(float64(i)/rate-at))
+		x[i] = 0.1*quiet[i] + 1.5*near/d*x[i]
+	}
+	f := vehicle(t, x)
+	if len(f) != 1 || f[0].T0 > at || f[0].T1 < at {
+		t.Errorf("noise: %+v", f)
+	}
+
+	// An engine with Doppler shift.
+	x, phase := noise(30), 0.0
+	for i := range x {
+		s := float64(i)/rate - at
+		d := math.Hypot(near, v*s)
+		phase += 2 * math.Pi * 80 / (1 + v*v*s/d/soundSpeed) / rate
+		x[i] *= 0.05
+		for h := 1.0; h <= 10; h++ {
+			x[i] += 0.05 * near / d * math.Sin(h*phase+h*h)
+		}
+	}
+	tr, err := harmonicTrack(context.Background(), pcm(t, 1, x))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pitch has not settled completely: the estimate is a lower bound.
+	if got, ok := tr.doppler(0, len(tr.f)); !ok || got < 0.75*v || got > 1.05*v {
+		t.Errorf("speed %.1f m/s %v", got, ok)
+	}
+	if f = vehicle(t, x); len(f) != 1 || f[0].Title != "Vehicle passing by" {
+		t.Errorf("engine: %+v", f)
+	}
+}
+
+func TestBassLineAndHumAreNotVehicles(t *testing.T) {
+	t.Parallel()
+	// Notes of 3 s, tuned 30 cents away from the concert pitch.
+	x, notes := noise(36), []float64{0, 3, 5, 7, 3, 10}
+	for i := range 12 {
+		f := 56 * math.Pow(2, notes[i%len(notes)]/12)
+		engine(x, 0.02, 3*float64(i), 3*float64(i+1), func(float64) float64 { return f })
+	}
+	if f := vehicle(t, x); len(f) != 0 {
+		t.Errorf("bass: %+v", f)
+	}
+	x = noise(20)
+	engine(x, 0.02, 0, 20, func(float64) float64 { return 50 })
+	if f := vehicle(t, x); len(f) != 0 {
+		t.Errorf("hum: %+v", f)
+	}
+}
+
+// talk adds syllables of 0.2 s whose pitch rises and falls around f, with a
+// short stop after each and a pause after every eighth.
+func talk(x []float64, a, t0, t1, f float64) {
+	phase := 0.0
+	for i := int(t0 * rate); i < int(t1*rate); i++ {
+		s := float64(i)/rate - t0
+		n, u := int(s/0.25), math.Mod(s, 0.25)/0.2
+		if u >= 1 || n%9 == 8 {
+			continue
+		}
+		bend := 2 * math.Sin(2*math.Pi*u+float64(n)) // semitones
+		phase += 2 * math.Pi * f * math.Pow(2, bend/12) / rate
+		for h := 1.0; h <= 10; h++ {
+			x[i] += a * math.Sin(math.Pi*u) * math.Sin(h*phase+h*h) / math.Sqrt(h)
+		}
+	}
+}
+
+func TestSpeechIsNotVehicle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	x := noise(20)
+	talk(x, 0.05, 2, 18, 120)
+	p := pcm(t, 1, x)
+	v, err := voiceOf(ctx, p, 2, 18)
+	if err != nil || !v.speech() || math.Abs(v.pitch-120) > 8 {
+		t.Errorf("voice: %+v %v", v, err)
+	}
+	// The series found by an eager scan is dropped only if it is the voice.
+	tr := &track{dt: 1, f: make([]float64, 20)}
+	for _, c := range []struct {
+		series float64
+		want   bool
+	}{{120, true}, {90, false}, {40, false}} {
+		for i := range tr.f {
+			tr.f[i] = c.series
+		}
+		if got, err := tr.spoken(ctx, p, Finding{T0: 2, T1: 18}); err != nil || got != c.want {
+			t.Errorf("series of %.0f Hz: spoken %v, %v", c.series, got, err)
+		}
+	}
+
+	// Engines in the range of a voice: steady, and changing speed.
+	for name, f := range map[string]func(float64) float64{
+		"steady": func(float64) float64 { return 110 },
+		"revs":   func(t float64) float64 { return 110 + 15*math.Sin(2*math.Pi*t/6) },
+	} {
+		x := noise(20)
+		engine(x, 0.05, 2, 18, f)
+		if v, err := voiceOf(ctx, pcm(t, 1, x), 2, 18); err != nil || v.speech() || v.voiced < 0.9 {
+			t.Errorf("%s: %+v %v", name, v, err)
+		}
+	}
+
+	// A motor that runs under speech is still found.
+	x = noise(20)
+	engine(x, 0.03, 2, 18, func(float64) float64 { return 38 })
+	talk(x, 0.03, 2, 18, 120)
+	if f := vehicle(t, x); len(f) == 0 {
+		t.Error("engine under speech is lost")
+	}
+}
+
 func BenchmarkAnalyzeMinute(b *testing.B) {
 	p := pcm(b, 1, beat(60))
 	for b.Loop() {

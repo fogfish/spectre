@@ -1,5 +1,6 @@
 import { bandLayout, isFull, passRanges, union } from './filter.js'
 import * as sc from './scale.js'
+import { enclose, polygon, spans } from './lasso.js'
 import { Player } from './player.js'
 
 const $ = id => document.getElementById(id)
@@ -22,7 +23,7 @@ function el(tag, props = {}, ...children) {
 // ---------------------------------------------------------------- state
 
 const player = new Player()
-const defaults = { nfft: '2048', window: 'hann', ch: 'mix', scale: 'log', map: 'magma', floor: -100, ceil: -10, layout: 'named' }
+const defaults = { nfft: '2048', window: 'hann', ch: 'mix', scale: 'log', map: 'magma', floor: -100, ceil: -10, layout: 'named', rel: false, relfloor: 0, relceil: 40 }
 let saved = {}
 try { saved = JSON.parse(localStorage.getItem('spectre')) ?? {} } catch { /* damaged settings are ignored */ }
 const opt = { ...defaults, ...saved }
@@ -31,8 +32,9 @@ let track = null // current recording, playable
 let report = null
 let view = { t0: 0, t1: 1, f0: 20, f1: 20000 }
 let history = []
-let sel = null // {t0, t1, f0, f1}; f0 is null for a time-only selection
+let sel = null // {t0, t1, f0, f1, lasso?}; f0 is null for a time-only selection
 let playSel = false // playback is confined to the selection
+let clip = null // url of the sound in the selected area while it is played
 let hover = null // {t, f} under the pointer
 let current = null // chosen finding
 let hidden = new Set() // finding kinds switched off
@@ -40,6 +42,13 @@ let bands = []
 let muted = new Set(), solo = new Set() // band indices
 let cuts = [] // custom ranges {lo, hi, mode: 'mute' | 'solo'}
 let full = null, detail = null // data: whole recording and the current view
+let signal = '' // '' | 'before' | 'removed', for processed versions
+let noise = null // {key, median} level per bin over the whole recording
+let average = null // {key, hz, mean, median} of the selection
+let recipe = [], sample = null // edits to apply, and the noise sample [t0, t1]
+let tune = null // description of the music
+let library = []
+const views = new Map() // last view per recording
 
 const nyq = () => track.rate / 2
 const scale = () => sc.freqScale(opt.scale, view.f0, view.f1)
@@ -66,11 +75,12 @@ function toast(msg) {
 }
 const guard = f => async (...a) => { try { return await f(...a) } catch (e) { if (e.name !== 'AbortError') toast(e.message) } }
 
-const settingsKey = () => [track.id, opt.nfft, opt.window, opt.ch].join()
+const settingsKey = () => [track.id, opt.nfft, opt.window, opt.ch, signal].join()
+const query = (t0, t1) => `t0=${t0}&t1=${t1}&nfft=${opt.nfft}&window=${opt.window}&ch=${opt.ch}&signal=${signal}`
 
 async function fetchData(t0, t1, cols, signal) {
   const key = settingsKey(), nfft = +opt.nfft, hz = track.rate / nfft
-  const q = `t0=${t0}&t1=${t1}&cols=${cols}&nfft=${nfft}&window=${opt.window}&ch=${opt.ch}`
+  const q = `${query(t0, t1)}&cols=${cols}`
   const [m, w] = await Promise.all([`spectrogram?${q}`, `waveform?${q}`]
     .map(p => api('GET', `tracks/${track.id}/${p}`, undefined, signal).then(r => r.arrayBuffer())))
   return { key, t0, t1, cols, bins: nfft / 2 + 1, hz, data: new Uint8Array(m), wave: new Float32Array(w), image: null }
@@ -82,23 +92,45 @@ function load(delay = 90) {
   loadTimer = setTimeout(guard(async () => {
     if (!track) return
     loader?.abort()
-    const { signal } = loader = new AbortController()
+    const { signal: signal_ } = loader = new AbortController()
     const cols = clamp(Math.round($('spec').clientWidth * Math.min(devicePixelRatio, 2)), 200, 2400)
     if (full?.key !== settingsKey()) {
-      const d = await fetchData(0, track.duration, cols, signal)
-      if (signal.aborted) return
+      const d = await fetchData(0, track.duration, cols, signal_)
+      if (signal_.aborted) return
       full = d
       detail = null
       draw()
     }
+    if (opt.rel && noise?.key !== settingsKey()) {
+      const key = settingsKey()
+      const a = await (await api('GET', `tracks/${track.id}/spectrum?${query(0, track.duration)}`, undefined, signal_)).json()
+      noise = { key, median: a.median }
+      draw()
+    }
     if (view.t0 <= 0 && view.t1 >= track.duration) detail = null
     else {
-      const d = await fetchData(view.t0, view.t1, cols, signal)
-      if (signal.aborted) return
+      const d = await fetchData(view.t0, view.t1, cols, signal_)
+      if (signal_.aborted) return
       detail = d
     }
     draw()
   }), delay)
+}
+
+/** Averages the selection on the server, from samples. */
+let averageTimer = 0
+const averageKey = () => sel && [settingsKey(), sel.t0, sel.t1].join()
+function loadAverage() {
+  clearTimeout(averageTimer)
+  if (!sel || average?.key === averageKey()) return
+  averageTimer = setTimeout(guard(async () => {
+    const key = averageKey()
+    if (!track || !key) return
+    const a = await (await api('GET', `tracks/${track.id}/spectrum?${query(sel.t0, sel.t1)}`)).json()
+    if (key !== averageKey()) return
+    average = { key, ...a }
+    draw()
+  }), 200)
 }
 
 /** Best data covering time t. */
@@ -110,7 +142,7 @@ const column = (d, t) => clamp(Math.floor((t - d.t0) / (d.t1 - d.t0) * d.cols), 
 let pollTimer = 0
 const refresh = guard(async () => {
   clearTimeout(pollTimer)
-  const list = await (await api('GET', 'tracks')).json()
+  const list = library = await (await api('GET', 'tracks')).json()
   const id = location.hash.slice(1)
   const busy = s => !['ready', 'failed'].includes(s)
   $('tracks').replaceChildren(...list.map(t => el('option', {
@@ -137,7 +169,7 @@ async function show(t) {
     else $('busybar').removeAttribute('value')
   }
   if (!playable) {
-    if (track) player.load('')
+    if (track) { player.load(''); playLabel() }
     track = report = full = detail = null
     seen = ''
     $('meta').textContent = ''
@@ -146,21 +178,34 @@ async function show(t) {
   }
   if (track?.id !== t.id) {
     track = t
-    report = current = sel = full = detail = null
+    report = current = sel = full = detail = noise = average = sample = tune = null
+    signal = ''
+    recipe = []
     playSel = false
     history = []
     muted.clear(); solo.clear(); cuts = []
-    view = { t0: 0, t1: t.duration, f0: sc.minFreq(opt.scale), f1: nyq() }
-    player.load(`api/tracks/${t.id}/audio.wav`)
-    player.audio.playbackRate = +$('speed').value
+    // A version opens at the place where its original was left.
+    view = { ...(views.get(t.id) ?? views.get(t.parent) ?? { t0: 0, t1: t.duration, f0: sc.minFreq(opt.scale), f1: nyq() }) }
+    loadAudio()
+    $('hear').hidden = !library.some(v => v.id === t.parent)
+    $('signal').value = ''
     document.title = `${t.name} – Spectre`
     $('meta').textContent = [`${t.rate / 1000} kHz`, t.channels === 2 ? 'stereo' : 'mono', sc.fmtTime(t.duration, 30), t.source.codec].join(' · ')
     setBands()
     renderMarkers()
     renderFindings()
+    renderRecipe()
+    renderScore()
+    $('notes').hidden = true
     enable()
     load(0)
   }
+  const others = library.filter(v => v.id !== t.id && v.status === 'ready')
+  if ($('reference').dataset.ids !== others.map(v => v.id).join()) {
+    $('reference').dataset.ids = others.map(v => v.id).join()
+    $('reference').replaceChildren(...others.map(v => el('option', { value: v.id, textContent: v.name, selected: v.id === t.parent })))
+  }
+  $('compare').disabled = !others.length
   const state = t.id + t.status
   track.status = t.status
   $('rescan').disabled = t.status !== 'ready' && t.status !== 'failed'
@@ -182,7 +227,7 @@ async function show(t) {
 
 function enable() {
   for (const e of document.querySelectorAll('#toolbar button, aside .tab button')) e.disabled = !track
-  if (!track) for (const id of ['findings', 'bandlist', 'marklist', 'info', 'kinds']) $(id).replaceChildren()
+  if (!track) for (const id of ['findings', 'bandlist', 'marklist', 'info', 'kinds', 'recipe', 'score']) $(id).replaceChildren()
   updateSelection()
 }
 
@@ -231,14 +276,16 @@ function paint() {
 
 let table, tableKey
 function image(d, h) {
-  const tk = [opt.map, opt.floor, opt.ceil].join()
-  if (tk !== tableKey) { table = sc.lut(opt.map, opt.floor, opt.ceil); tableKey = tk }
+  const rel = opt.rel && noise?.key === d.key, [floor, ceil] = rel ? [opt.relfloor, opt.relceil] : [opt.floor, opt.ceil]
+  const tk = [opt.map, floor, ceil, rel].join()
+  if (tk !== tableKey) { table = sc.lut(opt.map, floor, ceil, rel); tableKey = tk }
   const key = [tk, opt.scale, view.f0, view.f1, h].join()
   if (d.imageKey !== key) {
     d.image ??= document.createElement('canvas')
     if (d.image.width !== d.cols || d.image.height !== h) { d.image.width = d.cols; d.image.height = h }
     const g = d.image.getContext('2d'), px = g.createImageData(d.cols, h)
-    sc.raster(d, scale(), h, table, new Uint32Array(px.data.buffer))
+    sc.raster(d, scale(), h, table, new Uint32Array(px.data.buffer), rel ? noise.median : null,
+      Math.ceil((d.t1 - d.t0) * track.rate / d.cols / (+opt.nfft / 2)))
     g.putImageData(px, 0, 0)
     d.imageKey = key
   }
@@ -291,6 +338,10 @@ function paintRuler() {
     const x = x4(t, w)
     g.fillRect(Math.round(x), h - 6, 1, 6)
     g.fillText(sc.fmtTime(t, st >= 1 ? 60 : st), x + 3, 3)
+  }
+  if (tune && tune.tempo.beats.length / (tune.t1 - tune.t0) * span() < w / 6) {
+    g.fillStyle = MARK
+    for (const b of tune.tempo.beats) if (b >= view.t0 && b <= view.t1) g.fillRect(x4(b, w), 0, 1, 4)
   }
   for (const m of track.markers) {
     const x = x4(m.t0, w)
@@ -457,14 +508,18 @@ function paintOverlay() {
     label(g, m.label, x + 4, 4)
   }
   if (sel) {
-    const r = box(g, sel, w, h, s)
+    const r = box(g, sel, w, h, s), shape = new Path2D()
+    if (sel.lasso) {
+      for (const [t, f] of sel.lasso) shape.lineTo(x4(t, w), Y(f))
+      shape.closePath()
+    } else shape.rect(r.x, r.y, r.w, r.h)
     g.fillStyle = '#ffffff1f'
-    g.fillRect(r.x, r.y, r.w, r.h)
+    g.fill(shape, 'evenodd')
     g.strokeStyle = '#000'
-    g.strokeRect(r.x, r.y, r.w, r.h)
+    g.stroke(shape)
     g.strokeStyle = '#fff'
     g.setLineDash([5, 3])
-    g.strokeRect(r.x, r.y, r.w, r.h)
+    g.stroke(shape)
     g.setLineDash([])
   }
   if (hover) {
@@ -496,18 +551,19 @@ function paintSpectrum() {
   const Y = db => ph * (1 - clamp((db - lo) / (hi - lo), 0, 1)), X = f => pad + s.pos(f) * (w - pad - 6)
   const at = hover ? hover.t : player.position
   let d, a, b, title
+  const exact = sel && !hover && average?.key === averageKey() ? average : null
   if (sel && !hover) {
     d = covers(detail) || (detail && detail.t0 <= sel.t0 && detail.t1 >= sel.t1) ? detail : full
-    a = column(d, sel.t0); b = column(d, sel.t1); title = 'Average spectrum of the selection'
+    a = column(d, sel.t0); b = column(d, sel.t1); title = exact ? 'Average spectrum of the selection (gray: median)' : 'Peaks in the selection, measuring…'
   } else { d = source(at); a = b = column(d, at); title = `Spectrum at ${sc.fmtTime(at, 1)}` }
   // One selection may cover thousands of columns: sample at most 400.
   const stride = Math.max(1, Math.ceil((b - a + 1) / 400)), db = new Float32Array(d.bins)
   let n = 0
   const sum = new Float64Array(d.bins)
-  for (let c = a; c <= b; c += stride, n++) for (let i = 0, p = c * d.bins; i < d.bins; i++) sum[i] += POWER[d.data[p + i]]
+  if (exact) { d = { bins: exact.mean.length, hz: exact.hz }; n = 1 } else for (let c = a; c <= b; c += stride, n++) for (let i = 0, p = c * d.bins; i < d.bins; i++) sum[i] += POWER[d.data[p + i]]
   let top = -1
   for (let i = 0; i < d.bins; i++) {
-    db[i] = 10 * Math.log10(sum[i] / n + 1e-14)
+    db[i] = exact ? exact.mean[i] : 10 * Math.log10(sum[i] / n + 1e-14)
     const f = i * d.hz
     if (f >= view.f0 && f <= view.f1 && i && (top < 0 || db[i] > db[top])) top = i
   }
@@ -531,6 +587,16 @@ function paintSpectrum() {
   g.save()
   g.beginPath(); g.rect(pad, 0, w - pad, ph); g.clip()
   g.beginPath()
+  if (exact) {
+    for (let x = pad; x <= w - 6; x++) {
+      const i = clamp(Math.round(s.freq((x - pad) / (w - pad - 6)) / d.hz), 0, d.bins - 1)
+      if (x === pad) g.moveTo(x, Y(exact.median[i])); else g.lineTo(x, Y(exact.median[i]))
+    }
+    g.strokeStyle = DIM
+    g.lineWidth = 1
+    g.stroke()
+    g.beginPath()
+  }
   const read = f => { const c = clamp(f / d.hz, 0, d.bins - 1), i = Math.min(d.bins - 2, Math.floor(c)); return db[i] + (db[i + 1] - db[i]) * (c - i) }
   let prev = view.f0 / d.hz
   for (let x = pad; x <= w - 6; x++) {
@@ -582,6 +648,7 @@ function setView(v, remember = false) {
   const next = { t0, t1: t0 + dt, f0: a <= 1e-9 ? f : s.freq(a), f1: b >= 1 - 1e-9 ? nyq() : s.freq(b) }
   const moved = next.t0 !== view.t0 || next.t1 !== view.t1
   view = next
+  views.set(track.id, next)
   draw()
   if (moved) load()
 }
@@ -615,6 +682,7 @@ function wheel(e, frac, onAxis = false) {
 // ---------------------------------------------------------------- selection and pointer
 
 function setSelection(s) {
+  if (clip) loadAudio(player.time) // it belongs to the old selection
   sel = s
   if (!s) playSel = false
   updateSelection()
@@ -631,15 +699,21 @@ function updateSelection() {
     const d = detail && detail.t0 <= sel.t0 && detail.t1 >= sel.t1 ? detail : full
     let best = 0, bin = 0
     for (let c = column(d, sel.t0); c <= column(d, sel.t1); c++) {
-      for (let i = Math.max(1, Math.round(f0 / d.hz)); i <= Math.min(d.bins - 1, Math.round(f1 / d.hz)); i++) {
-        const v = d.data[c * d.bins + i]
-        if (v > best) { best = v; bin = i }
+      const t = clamp(d.t0 + (c + 0.5) / d.cols * (d.t1 - d.t0), sel.t0, sel.t1)
+      for (const [lo, hi] of sel.lasso ? spans(sel.lasso, t) : [[f0, f1]]) {
+        for (let i = Math.max(1, Math.round(lo / d.hz)); i <= Math.min(d.bins - 1, Math.round(hi / d.hz)); i++) {
+          const v = d.data[c * d.bins + i]
+          if (v > best) { best = v; bin = i }
+        }
       }
     }
     if (bin) parts.push(`peak ${sc.toDB(best).toFixed(0)} dB at ${sc.fmtHz(bin * d.hz)}`)
   }
   $('selinfo').textContent = parts.join('  ·  ')
   $('selmute').disabled = $('selsolo').disabled = sel.f0 == null
+  $('selplay').textContent = sel.f0 == null ? 'Play' : 'Play area'
+  $('selplay').title = sel.f0 == null ? 'S' : 'Only the selected time and frequencies (S)'
+  loadAverage()
 }
 
 const local = e => {
@@ -678,6 +752,12 @@ function selectable(id, withFreq) {
       if (start.pan) {
         const v = start.view, d = (start.p.x - p.x) * (v.t1 - v.t0)
         setView({ ...view, t0: v.t0 + d, t1: v.t1 + d })
+      } else if (withFreq && $('lasso').ariaPressed === 'true') {
+        const last = start.path?.at(-1), q = { x: p.x * p.w, y: p.y * p.h }
+        start.path ??= [{ x: start.p.x * p.w, y: start.p.y * p.h }]
+        if (!last || Math.hypot(q.x - last.x, q.y - last.y) >= 3) start.path.push(q)
+        const s = scale()
+        setSelection(enclose(polygon(start.path, (x, y) => [timeAt({ x: x / p.w }), clamp(s.freq(1 - y / p.h), 0, nyq())])))
       } else {
         const t = timeAt(p), f = scale().freq(1 - p.y)
         setSelection({ t0: Math.min(t, start.t), t1: Math.max(t, start.t),
@@ -717,20 +797,48 @@ function pointHover(p) {
 // ---------------------------------------------------------------- playback
 
 function seek(t) {
-  if (sel && (t < sel.t0 || t > sel.t1)) playSel = false
-  player.seek(clamp(t, 0, track.duration))
+  t = clamp(t, 0, track.duration)
+  if (sel && (t < sel.t0 || t > sel.t1)) {
+    playSel = false
+    if (clip) { // back to the entire sound
+      const playing = player.playing
+      loadAudio(t)
+      if (playing) toggle()
+      return draw()
+    }
+  }
+  player.seek(t)
   draw()
 }
 
 const toggle = guard(async () => {
   if (!track) return
   if (player.playing) return player.pause()
-  if (player.audio.currentTime >= track.duration - 0.01) player.seek(0)
+  if (player.time >= track.duration - 0.01 && !clip) player.seek(0)
   await player.play()
   tick()
 })
 
+/** The sound of the selected area only, starting at its beginning. */
+async function extract(bits) {
+  const { t0, t1, f0, f1, lasso } = sel
+  const body = JSON.stringify(lasso ? { lasso, signal, bits } : { t0, t1, f0: f0 ?? 0, f1: f1 ?? nyq(), signal, bits })
+  return (await api('POST', `tracks/${track.id}/extract`, body)).blob()
+}
+
 const playSelection = guard(async () => {
+  if (!sel) return
+  if (sel.f0 == null && clip) loadAudio(sel.t0)
+  if (sel.f0 != null && !clip) {
+    const want = sel, id = track.id, heard = signal
+    $('selplay').disabled = true
+    let sound
+    try { sound = await extract(16) } finally { $('selplay').disabled = false }
+    if (sel !== want || track?.id !== id || signal !== heard) return // changed in the meantime
+    clip = URL.createObjectURL(sound)
+    player.load(clip, sel.t0)
+    player.audio.playbackRate = player.audio.defaultPlaybackRate = +$('speed').value
+  }
   playSel = true
   player.seek(sel.t0)
   await player.play()
@@ -743,8 +851,8 @@ function tick() {
   ticking = true
   const step = () => {
     if (!track || !player.playing) { ticking = false; draw(); return }
-    const looping = $('loop').ariaPressed === 'true', at = player.audio.currentTime
-    if (playSel && sel && at >= sel.t1) {
+    const looping = $('loop').ariaPressed === 'true', at = player.time
+    if (playSel && sel && !clip && at >= sel.t1) {
       if (looping) player.seek(sel.t0)
       else { player.pause(); player.seek(sel.t0); playSel = false }
     }
@@ -762,16 +870,21 @@ function tick() {
   }
   requestAnimationFrame(step)
 }
+const playLabel = () => { $('play').textContent = player.playing ? 'Pause' : 'Play' }
 const hoverDrag = () => document.querySelector('canvas:active') !== null
 
 for (const ev of ['play', 'pause', 'ended', 'seeked']) {
   player.audio.addEventListener(ev, () => {
-    $('play').textContent = player.playing ? 'Pause' : 'Play'
+    playLabel()
     if (!track) return
     $('clock').textContent = sc.fmtTime(player.position, 1)
     meters(player.position)
     draw()
-    if (ev === 'ended' && $('loop').ariaPressed === 'true') { player.seek(0); toggle() }
+    if (ev !== 'ended') return
+    const again = $('loop').ariaPressed === 'true'
+    if (clip && again) playSelection()
+    else if (clip) { playSel = false; loadAudio(sel.t0) }
+    else if (again) { player.seek(0); toggle() }
   })
 }
 player.audio.addEventListener('error', () => { if (track) toast('The browser can not play this recording') })
@@ -903,6 +1016,11 @@ function renderInfo() {
     rows.push(['Sample peak', db(s.peak)], ['RMS level', db(s.rms)], ['Crest factor', `${s.crest.toFixed(1)} dB`], ['DC offset', s.dc.map(v => `${(v * 100).toFixed(3)} %`).join(', ')])
     if (track.channels === 2) rows.push(['L−R balance', `${s.balance.toFixed(1)} dB`], ['L/R correlation', s.corr.toFixed(2)])
   }
+  if (s?.lufs != null) rows.push(['Loudness', `${s.lufs.toFixed(1)} LUFS`])
+  if (track.parent) rows.push(['Made from', library.find(v => v.id === track.parent)?.name ?? 'a deleted recording'])
+  for (const [i, e] of (track.history ?? []).entries()) rows.push([`Step ${i + 1}`, `${describeEdit(e)}: ${e.result}`])
+  if (track.sha256) rows.push(['Source SHA-256', track.sha256])
+  if (track.audioSha256) rows.push(['Samples SHA-256', track.audioSha256])
   $('info').replaceChildren(...rows.flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })]))
 }
 
@@ -910,6 +1028,151 @@ function openTab(name) {
   for (const b of document.querySelectorAll('nav button')) b.setAttribute('aria-selected', b.dataset.tab === name)
   for (const t of document.querySelectorAll('.tab')) t.hidden = t.id !== `tab-${name}`
   if (track) meters(player.position)
+}
+
+// ---------------------------------------------------------------- versions and repair
+
+function loadAudio(at = 0) {
+  if (clip) URL.revokeObjectURL(clip)
+  clip = null
+  player.load(`api/tracks/${track.id}/audio.wav${signal ? `?signal=${signal}` : ''}`)
+  player.audio.playbackRate = player.audio.defaultPlaybackRate = +$('speed').value
+  if (at) player.seek(at)
+  playLabel() // a new source drops the pause event of the old one
+}
+
+const setSignal = guard(async v => {
+  const at = player.time, playing = player.playing
+  signal = v
+  playSel = false
+  loadAudio(at)
+  load(0)
+  loadAverage()
+  if (playing) { await player.play(); tick() }
+})
+
+const OPS = { denoise: 'Reduce noise', gain: 'Change level', heal: 'Heal', dehum: 'Remove hum', declick: 'Repair clicks',
+  declip: 'Restore clipping', fill: 'Fill dropouts', dereverb: 'Reduce reverb', level: 'Even out loudness' }
+
+function describeEdit(e) {
+  const parts = [e.op === 'gain' && e.outside ? 'Isolate' : OPS[e.op]]
+  if (e.op === 'gain') parts.push(`${e.gain > 0 ? '+' : ''}${e.gain} dB${e.outside ? ' elsewhere' : ''}`)
+  if (e.op === 'denoise') parts.push(`by ${e.reduction ?? 18} dB`, e.noise ? 'learned' : 'tracked')
+  if (e.lasso) parts.push('in a lasso')
+  if (['gain', 'heal', 'denoise'].includes(e.op) && e.t1 && (e.t0 > 0 || e.t1 < track.duration || e.f0 > 0 || (e.f1 && e.f1 < nyq()))) {
+    parts.push(`${sc.fmtTime(e.t0 ?? 0, 1)} – ${sc.fmtTime(e.t1, 1)}, ${sc.fmtHz(e.f0 ?? 0)} – ${sc.fmtHz(e.f1 || nyq())}`)
+  }
+  return parts.join(' ')
+}
+
+function addEdit(op) {
+  const strength = +$('strength').value
+  let e = { op, strength }
+  if (['gain', 'isolate', 'heal'].includes(op)) {
+    if (!sel) return toast('Select an area of the spectrogram first')
+    e = { op: op === 'isolate' ? 'gain' : op, t0: sel.t0, t1: sel.t1, f0: sel.f0 ?? 0, f1: sel.f1 ?? nyq() }
+    if (sel.lasso) e.lasso = sel.lasso
+    if (op === 'gain') e.gain = clamp(+$('gain').value || 0, -120, 60)
+    if (op === 'isolate') Object.assign(e, { gain: -60, outside: true })
+    if (op === 'gain' && !e.gain) return toast('The gain is zero')
+  }
+  if (op === 'denoise') {
+    e.reduction = clamp(+$('reduction').value || 18, 1, 60)
+    if (sample) e.noise = sample
+  }
+  if (op === 'level') delete e.strength
+  recipe.push(e)
+  renderRecipe()
+}
+
+function renderRecipe() {
+  $('noiseinfo').textContent = sample ? `Noise sample: ${sc.fmtTime(sample[0], 1)} – ${sc.fmtTime(sample[1], 1)}` : 'Without a sample the noise is tracked. Long steady notes may suffer.'
+  $('recipe').replaceChildren(...recipe.map(e => el('li', {}, describeEdit(e),
+    el('button', { textContent: '×', 'aria-label': `Remove ${describeEdit(e)}`, onclick: () => { recipe = recipe.filter(v => v !== e); renderRecipe() } }))))
+  $('process').disabled = !track || !recipe.length
+}
+
+const process = guard(async () => {
+  const t = await (await api('POST', `tracks/${track.id}/process`, JSON.stringify({ edits: recipe }))).json()
+  location.hash = t.id
+  refresh()
+})
+
+/** Replaces findings of the given kinds by new ones, without a new scan. */
+function addFindings(kinds, list) {
+  report.findings = report.findings.filter(f => !kinds.includes(f.kind))
+  const last = Math.max(0, ...report.findings.map(f => f.id))
+  report.findings.push(...list.map((f, i) => ({ ...f, id: last + 1 + i })))
+  for (const k of kinds) hidden.delete(k)
+  openTab('findings')
+  renderFindings()
+  draw()
+}
+
+const checkAuthenticity = guard(async () => {
+  if (!report) return toast('Wait until the recording is scanned')
+  const id = track.id, b = $('authentic')
+  b.disabled = true
+  b.textContent = 'Checking…'
+  try {
+    const r = await (await api('GET', `tracks/${id}/authenticity?signal=${signal}`)).json()
+    if (track?.id !== id || !report) return
+    addFindings(['codec', 'splice', 'copy', 'background'], r.findings)
+    $('notes').replaceChildren(...r.notes.map(v => el('li', { textContent: v })))
+    $('notes').hidden = false
+  } finally { b.disabled = false; b.textContent = 'Check for edits' }
+})
+
+const findSimilar = guard(async () => {
+  if (!report) return toast('Wait until the recording is scanned')
+  const id = track.id, { t0, t1 } = sel
+  const list = await (await api('GET', `tracks/${id}/similar?${query(t0, t1)}&f0=${sel.f0 ?? 0}&f1=${sel.f1 ?? nyq()}`)).json()
+  if (track?.id !== id || !report) return
+  addFindings(['similar'], list)
+  toast(list.length ? `${list.length} similar places found` : 'Nothing similar was found')
+})
+
+// ---------------------------------------------------------------- music
+
+const analyseMusic = guard(async () => {
+  const id = track.id, r = sel ?? { t0: 0, t1: track.duration }
+  $('score').replaceChildren(el('p', { className: 'dim', textContent: 'Listening…' }))
+  try {
+    const d = await (await api('GET', `tracks/${id}/music?${query(r.t0, r.t1)}`)).json()
+    if (track?.id !== id) return
+    tune = d
+  } finally { renderScore() }
+  draw()
+})
+
+const compareTracks = guard(async () => {
+  const id = track.id, ref = $('reference').selectedOptions[0]
+  if (!ref) return
+  $('score').replaceChildren(el('p', { className: 'dim', textContent: 'Comparing…' }))
+  try {
+    const c = await (await api('GET', `tracks/${id}/compare?with=${ref.value}`)).json()
+    if (track?.id !== id) return
+    $('score').replaceChildren(el('h3', { textContent: `A: ${track.name}` }), el('h3', { textContent: `B: ${ref.textContent}` }),
+      el('ul', {}, ...c.summary.map(v => el('li', { textContent: v }))),
+      el('p', { className: 'dim', textContent: `Harmony correlation ${c.harmony.toFixed(2)}. Balance at equal loudness, A minus B:` }),
+      el('ul', {}, ...c.balance.filter((_, i) => i % 3 === 1).map(b => el('li', {}, el('time', { textContent: sc.fmtHz(b.hz) }), `${b.level > 0 ? '+' : ''}${b.level.toFixed(1)} dB`))))
+  } catch (e) { renderScore(); throw e }
+})
+
+function renderScore() {
+  if (!tune) return $('score').replaceChildren()
+  const go = (r, text) => el('li', {}, el('time', { textContent: sc.fmtTime(r.t0, 10) }), el('button', { textContent: text,
+    onclick: () => { setSelection({ t0: r.t0, t1: r.t1, f0: null, f1: null }); seek(r.t0) } }))
+  const k = tune.key, t = tune.tempo
+  $('score').replaceChildren(
+    el('p', { textContent: t.bpm ? `${t.bpm} BPM, confidence ${t.confidence}` : 'No steady tempo' }),
+    el('p', { textContent: k.name === 'unknown' ? 'No key' : `${k.name}, confidence ${k.confidence}; or ${k.runnerUp}. Tuning ${k.tuning} cents` }),
+    ...(tune.keys.length > 1 ? [el('h3', { textContent: 'Keys' }), el('ul', {}, ...tune.keys.map(s => go(s, s.name)))] : []),
+    el('p', { textContent: `${tune.lufs} LUFS, range ${tune.lra} LU` }),
+    el('h3', { textContent: 'Sections' }), el('ul', {}, ...tune.sections.map(s => go(s, `${s.label}: ${s.lufs} LUFS, ${s.key === 'unknown' ? 'no key' : s.key}${s.bpm ? `, ${s.bpm} BPM` : ''}`))),
+    el('h3', { textContent: 'Chords' }), el('ul', {}, ...tune.chords.slice(0, 300).map(c => go(c, c.name))),
+    ...(tune.notes?.length ? [el('h3', { textContent: 'Notes of a single voice' }), el('ul', {}, ...tune.notes.slice(0, 300).map(n => go(n, n.name)))] : []),
+    el('p', { className: 'dim', textContent: 'Estimates: tempo may be half or double, chords are triads only.' }))
 }
 
 // ---------------------------------------------------------------- export
@@ -924,7 +1187,7 @@ function downloadBlob(name, blob) {
 function exportWAV() {
   const r = sel ?? { t0: 0, t1: track.duration }, pass = audible()
   const p = isFull(pass, nyq()) ? '' : `&pass=${pass.map(([a, b]) => `${a}-${b}`).join()}`
-  download('', `api/tracks/${track.id}/export.wav?t0=${r.t0}&t1=${r.t1}${p}`)
+  download('', `api/tracks/${track.id}/export.wav?t0=${r.t0}&t1=${r.t1}&signal=${signal}&bits=${$('bits').value}${p}`)
 }
 
 function exportCSV() {
@@ -944,7 +1207,7 @@ function exportPNG() {
   g.fillStyle = INK
   g.font = `${13 * r}px system-ui, sans-serif`
   g.textBaseline = 'middle'
-  g.fillText(`${track.name}  ·  FFT ${opt.nfft} ${opt.window}  ·  ${opt.floor} to ${opt.ceil} dBFS`, 8 * r, head / 2)
+  g.fillText(`${track.name}  ·  FFT ${opt.nfft} ${opt.window}${signal ? `  ·  ${signal}` : ''}  ·  ${opt.rel ? `${opt.relfloor} to ${opt.relceil} dB above noise` : `${opt.floor} to ${opt.ceil} dBFS`}`, 8 * r, head / 2)
   let y = head
   for (const [a, b] of parts) { if (a) g.drawImage($(a), 0, y); g.drawImage($(b), ax, y); y += $(b).height }
   g.drawImage($('over'), ax, y - $('over').height)
@@ -959,26 +1222,58 @@ const press = id => { const b = $(id); b.ariaPressed = String(b.ariaPressed !== 
 
 $('map').replaceChildren(...sc.COLORMAPS.map(m => el('option', { value: m, textContent: m[0].toUpperCase() + m.slice(1) })))
 for (const id of ['nfft', 'window', 'ch', 'scale', 'map', 'floor', 'ceil', 'layout']) {
-  $(id).value = opt[id]
-  if (!$(id).value) $(id).value = opt[id] = defaults[id]
+  const name = () => (opt.rel && (id === 'floor' || id === 'ceil') ? 'rel' : '') + id
+  $(id).value = opt[name()]
+  if (!$(id).value) $(id).value = opt[name()] = defaults[name()]
   on(id, 'change', () => {
     let v = $(id).value
     if (id === 'floor' || id === 'ceil') {
-      v = Number.isFinite(parseFloat(v)) ? clamp(parseFloat(v), -140, 10) : defaults[id]
-      v = id === 'floor' ? Math.min(v, opt.ceil - 10) : Math.max(v, opt.floor + 10)
+      const [lo, hi, a, b] = opt.rel ? [-20, 90, opt.relfloor, opt.relceil] : [-140, 10, opt.floor, opt.ceil]
+      v = Number.isFinite(parseFloat(v)) ? clamp(parseFloat(v), lo, hi) : defaults[name()]
+      v = id === 'floor' ? Math.min(v, b - 10) : Math.max(v, a + 10)
       $(id).value = v
     }
-    opt[id] = v
+    opt[name()] = v
     localStorage.setItem('spectre', JSON.stringify(opt))
     paintLegend()
     if (!track) return
     if (id === 'scale') setView({ ...view, f0: view.f0 <= 20 ? 0 : view.f0 })
     if (id === 'layout') setBands()
-    if (['nfft', 'window', 'ch'].includes(id)) load(0)
+    if (['nfft', 'window', 'ch'].includes(id)) { load(0); loadAverage() }
     draw()
   })
 }
 paintLegend()
+const showRel = () => {
+  $('rel').ariaPressed = String(opt.rel)
+  for (const id of ['floor', 'ceil']) {
+    $(id).min = opt.rel ? -20 : -140
+    $(id).max = opt.rel ? 90 : 10
+    $(id).value = opt[(opt.rel ? 'rel' : '') + id]
+  }
+}
+showRel()
+on('rel', 'click', () => {
+  opt.rel = !opt.rel
+  localStorage.setItem('spectre', JSON.stringify(opt))
+  showRel()
+  load(0)
+  draw()
+})
+on('signal', 'change', e => setSignal(e.target.value))
+for (const b of document.querySelectorAll('#tab-repair [data-op]')) b.addEventListener('click', () => addEdit(b.dataset.op))
+on('learn', 'click', () => {
+  if (!sel || sel.t1 - sel.t0 < 0.1) return toast('Select at least 0.1 s with noise only')
+  sample = [sel.t0, sel.t1]
+  renderRecipe()
+})
+on('process', 'click', process)
+on('selfind', 'click', findSimilar)
+on('authentic', 'click', checkAuthenticity)
+on('lasso', 'click', () => press('lasso'))
+on('selsave', 'click', guard(async () => downloadBlob(`${track.name} ${sel.t0.toFixed(2)}-${sel.t1.toFixed(2)} s.wav`, await extract(+$('bits').value))))
+on('tune', 'click', analyseMusic)
+on('compare', 'click', compareTracks)
 
 on('open', 'click', () => $('file').click())
 on('file', 'change', e => { importFiles([...e.target.files]); e.target.value = '' })
@@ -994,7 +1289,7 @@ on('yt', 'submit', guard(async e => {
 on('tracks', 'change', e => { location.hash = e.target.value })
 on('delete', 'click', guard(async () => {
   const o = $('tracks').selectedOptions[0]
-  if (!o || !confirm(`Delete “${o.textContent}” from the library? The original file is not touched.`)) return
+  if (!o || !confirm(`Delete “${o.textContent}” from the library? The original file is not touched.${library.some(v => v.parent === o.value) ? ' Versions made from it remain, but can no longer be compared with it.' : ''}`)) return
   await api('DELETE', `tracks/${o.value}`)
   location.hash = ''
   refresh()
@@ -1052,18 +1347,20 @@ on('overview', 'pointermove', e => { if (e.buttons === 1 && track) jump(e) })
 on('overview', 'wheel', e => wheel(e, 0.5))
 
 document.addEventListener('keydown', e => {
-  if (e.target.matches('input:not([type=range]):not([type=checkbox]), select') || e.metaKey || e.ctrlKey || e.altKey || $('helpbox').open) return
+  // The list keeps the focus after a recording is picked; Space plays it.
+  const picked = e.key === ' ' && e.target === $('tracks')
+  if (!picked && e.target.matches('input:not([type=range]):not([type=checkbox]), select') || e.metaKey || e.ctrlKey || e.altKey || $('helpbox').open) return
   if (e.key === '?') return $('helpbox').showModal()
   if (!track) return
   // Space on a focused button must press only that button.
   if (e.key === ' ' && e.target.matches('button, input')) return
   if (e.key.startsWith('Arrow') && e.target.matches('input')) return
-  const move = d => seek(player.audio.currentTime + d * span() * (e.shiftKey ? 0.1 : 0.01))
+  const move = d => seek(player.time + d * span() * (e.shiftKey ? 0.1 : 0.01))
   const action = {
     ' ': toggle, ArrowLeft: () => move(-1), ArrowRight: () => move(1),
     '+': () => zoomTime(0.5), '=': () => zoomTime(0.5), '-': () => zoomTime(2), 0: fit,
     z: zoomSelection, Backspace: back, n: () => nextFinding(1), p: () => nextFinding(-1),
-    l: () => $('loop').click(), m: addMarker, Escape: () => setSelection(null),
+    l: () => $('loop').click(), a: () => $('lasso').click(), s: playSelection, m: addMarker, Escape: () => setSelection(null),
   }[e.key.length === 1 ? e.key.toLowerCase() : e.key]
   if (action) { e.preventDefault(); action() }
 })

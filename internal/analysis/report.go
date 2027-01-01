@@ -30,6 +30,7 @@ type Stats struct {
 	DC      []float64 `json:"dc"`
 	Balance float64   `json:"balance"` // left minus right, dB
 	Corr    float64   `json:"corr"`    // left/right correlation
+	LUFS    float64   `json:"lufs"`    // integrated loudness, -70 for silence
 }
 
 // Report is the outcome of analysis.
@@ -43,6 +44,10 @@ type Report struct {
 
 const maxPerKind = 150
 
+// Kinds lists what Analyze can find.
+var Kinds = []string{"clipping", "click", "dropout", "silence", "hum", "tone", "bandlimit",
+	"vehicle", "event", "burst", "phase", "balance", "dc"}
+
 // Analyze runs all detectors. Sensitivity is 0..1, 0.5 is the default.
 func Analyze(ctx context.Context, p *media.PCM, sensitivity float64, progress func(float64)) (*Report, error) {
 	sensitivity = max(0, min(1, sensitivity))
@@ -55,6 +60,9 @@ func Analyze(ctx context.Context, p *media.PCM, sensitivity float64, progress fu
 		return nil, err
 	}
 	rep.Stats = td.stats
+	if rep.Stats.LUFS, err = Loudness(ctx, p, 0, p.Duration()); err != nil {
+		return nil, err
+	}
 	all := td.findings
 
 	lt, err := longTerm(ctx, p, k)
@@ -63,6 +71,13 @@ func Analyze(ctx context.Context, p *media.PCM, sensitivity float64, progress fu
 	}
 	all = append(all, lt...)
 	progress(0.6)
+
+	vh, err := vehicles(ctx, p, k)
+	if err != nil {
+		return nil, err
+	}
+	all = append(all, vh...)
+	progress(0.75)
 
 	ev, err := events(ctx, p, k)
 	if err != nil {

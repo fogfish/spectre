@@ -12,7 +12,7 @@ Go tests compare the FFT with a direct transform, filters with their specificati
 
 ## Consequences
 
-`make test` needs Go, ffmpeg and Node.js, and no packages or network. The browser check is not part of the repository, because it needs Playwright; interface regressions have to be checked by hand.
+All tests run at full speed; the race detector, which slows signal processing about 20 times, runs a shorter set (`-short`) that covers the same concurrent code. `make test` needs Go, ffmpeg and Node.js, and no packages or network. The browser check is not part of the repository, because it needs Playwright; interface regressions have to be checked by hand.
 
 ## Alternatives considered
 

@@ -83,10 +83,19 @@ export function color(map, x) {
 }
 
 // Level quantisation used by the server, see internal/analysis/spectrogram.go
-export const toDB = q => q / 1.7 - 140
+const absDB = q => q / 1.7 - 140
+export const toDB = absDB
+
+// Levels relative to noise are stored with an offset in the same steps.
+const ZERO = 100
+const relDB = q => (q - ZERO) / 1.7
+
+/** How far the median peak of n values of noise exceeds their median, dB. */
+export const peakBias = n => 10 * Math.log10(-Math.log(1 - 2 ** (-1 / Math.max(n, 1))) / Math.LN2)
 
 /** Lookup table: quantised level -> little endian RGBA pixel. */
-export function lut(map, floor, ceil) {
+export function lut(map, floor, ceil, relative = false) {
+  const toDB = relative ? relDB : absDB
   return Uint32Array.from({ length: 256 }, (_, q) => {
     const [r, g, b] = color(map, (toDB(q) - floor) / (ceil - floor))
     return (255 << 24 | b << 16 | g << 8 | r) >>> 0
@@ -96,9 +105,11 @@ export function lut(map, floor, ceil) {
 /**
  * Rasterises a column-major matrix into pixels of width m.cols and height h.
  * Several bins in one pixel yield their peak; a bin wider than a pixel is
- * interpolated.
+ * interpolated. With noise, the median level per bin in dB, levels relative to
+ * it are drawn; frames is the number of spectra behind each column.
  */
-export function raster(m, scale, h, table, out) {
+export function raster(m, scale, h, table, out, noise = null, frames = 1) {
+  if (noise) return rasterRelative(m, scale, h, table, out, noise, frames)
   const { data, cols, bins, hz } = m
   const last = bins - 1
   for (let y = 0; y < h; y++) {
@@ -114,6 +125,24 @@ export function raster(m, scale, h, table, out) {
         for (let i = at + a; i <= at + b; i++) if (data[i] > v) v = data[i]
         out[p++] = table[v]
       }
+    }
+  }
+}
+
+function rasterRelative(m, scale, h, table, out, noise, frames) {
+  const { data, cols, bins, hz } = m, last = bins - 1
+  const base = Float32Array.from(noise, v => Math.max(0, (v + 140) * 1.7))
+  for (let y = 0; y < h; y++) {
+    const hi = scale.freq(1 - y / h) / hz, lo = scale.freq(1 - (y + 1) / h) / hz
+    const wide = hi - lo > 1.5
+    const c = Math.min(last, Math.max(0, (hi + lo) / 2)), i = Math.min(last - 1, Math.floor(c)), k = c - i
+    const a = Math.min(last, Math.max(0, Math.ceil(lo))), b = Math.min(last, Math.max(a, Math.floor(hi)))
+    const shift = ZERO + 0.5 - 1.7 * peakBias(frames * (wide ? b - a + 1 : 1))
+    for (let x = 0, at = 0, p = y * cols; x < cols; x++, at += bins) {
+      let v = -999
+      if (wide) for (let j = a; j <= b; j++) v = Math.max(v, data[at + j] - base[j])
+      else v = (data[at + i] - base[i]) * (1 - k) + (data[at + i + 1] - base[i + 1]) * k
+      out[p++] = table[Math.min(255, Math.max(0, v + shift | 0))]
     }
   }
 }

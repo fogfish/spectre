@@ -257,7 +257,7 @@ func channelPeaks(ctx context.Context, p *media.PCM) ([]float64, error) {
 	const block = 1 << 18
 	n := int((p.Frames + block - 1) / block)
 	part := make([][]float64, n)
-	err := parallel(ctx, n, func() func(int) error {
+	err := Parallel(ctx, n, func() func(int) error {
 		rd, x := p.NewReader(), make([]float32, block*p.Channels)
 		return func(i int) error {
 			part[i] = make([]float64, p.Channels)

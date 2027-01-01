@@ -1,6 +1,6 @@
 # Architecture decision records
 
-All records were accepted on 2026-12-31.
+Records 1–13 were accepted on 2026-12-31, 14–24 on 2027-01-01.
 
 1. [Go backend with an embedded web interface](0001-go-backend-with-embedded-web-ui.md)
 2. [ffmpeg decodes every input](0002-ffmpeg-for-decoding.md)
@@ -15,3 +15,14 @@ All records were accepted on 2026-12-31.
 11. [Local single-user service](0011-local-single-user-security.md)
 12. [Recordings are stored as plain files](0012-file-storage.md)
 13. [Testing strategy](0013-testing.md)
+14. [Edits render a new version of a recording](0014-versions-and-edit-recipes.md)
+15. [One STFT engine for spectral edits](0015-spectral-processing-engine.md)
+16. [Defects are repaired by models, not by filters](0016-repair-of-defects.md)
+17. [Spectra are measured from samples, noise is the reference](0017-measured-spectra.md)
+18. [Recordings carry their provenance](0018-provenance.md)
+19. [AI agents use the tool over MCP](0019-agent-interface.md)
+20. [Music is described by classic signal processing](0020-music-analysis.md)
+21. [Traces of editing and coding are measured, never judged](0021-traces-of-editing-and-coding.md)
+22. [Dereverberation by prediction and decay](0022-dereverberation.md)
+23. [Free-form selections, and hearing only what is selected](0023-lasso-and-area-playback.md)
+24. [Vehicles are found by harmonic series and smooth swells](0024-vehicles.md)

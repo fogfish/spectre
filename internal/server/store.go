@@ -19,12 +19,14 @@ import (
 
 	"github.com/fogfish/spectre/internal/analysis"
 	"github.com/fogfish/spectre/internal/media"
+	"github.com/fogfish/spectre/internal/restore"
 )
 
 // Track states.
 const (
 	Downloading = "downloading"
 	Decoding    = "decoding"
+	Processing  = "processing"
 	Analyzing   = "analyzing"
 	Ready       = "ready"
 	Failed      = "failed"
@@ -52,6 +54,13 @@ type Track struct {
 	Markers  []Marker      `json:"markers"`
 	media.Format
 	Duration float64 `json:"duration"`
+	// Parent is the recording this version was made of, History all edits
+	// since the import.
+	Parent  string         `json:"parent,omitempty"`
+	History []restore.Step `json:"history,omitempty"`
+	// Digests of the source file and of the decoded samples.
+	SHA256      string `json:"sha256,omitempty"`
+	AudioSHA256 string `json:"audioSha256,omitempty"`
 }
 
 // playable tells that samples are decoded, although analysis may be running.
@@ -101,7 +110,7 @@ func NewStore(ctx context.Context, dir string) (*Store, error) {
 			if t.playable() {
 				s.Reanalyze(t.ID, 0.5)
 			} else {
-				t.Status, t.Error = Failed, "interrupted by restart, import it again"
+				t.Status, t.Error = Failed, "interrupted by restart, please repeat it"
 			}
 		}
 	}
@@ -270,6 +279,10 @@ func (s *Store) ingest(ctx context.Context, id, file, title string) error {
 	if err != nil {
 		return err
 	}
+	source, err := media.SHA256(file)
+	if err != nil {
+		return err
+	}
 	rate, ch, err := media.Decode(ctx, src, file, s.path(id, "audio.f32"), s.progress(id))
 	if err != nil {
 		return err
@@ -282,7 +295,12 @@ func (s *Store) ingest(ctx context.Context, id, file, title string) error {
 	if p.Frames == 0 {
 		return errors.New("the audio stream is empty")
 	}
+	audio, err := media.SHA256(s.path(id, "audio.f32"))
+	if err != nil {
+		return err
+	}
 	err = s.update(id, true, func(t *Track) {
+		t.SHA256, t.AudioSHA256 = source, audio
 		t.Source, t.Format, t.Duration = src, p.Format, p.Duration()
 		if title != "" {
 			t.Name = title
@@ -332,3 +350,6 @@ func (s *Store) Open(id string) (*media.PCM, error) {
 	}
 	return media.OpenPCM(s.path(id, "audio.f32"), t.Rate, t.Channels)
 }
+
+// report returns the stored JSON of the latest analysis.
+func (s *Store) report(id string) ([]byte, error) { return os.ReadFile(s.path(id, "report.json")) }

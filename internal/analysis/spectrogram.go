@@ -28,8 +28,8 @@ type View struct {
 	Channel string
 }
 
-// parallel runs f over [0, n) on all cores; mk builds per goroutine state.
-func parallel(ctx context.Context, n int, mk func() func(i int) error) error {
+// Parallel runs f over [0, n) on all cores; mk builds per goroutine state.
+func Parallel(ctx context.Context, n int, mk func() func(i int) error) error {
 	var (
 		next atomic.Int64
 		wg   sync.WaitGroup
@@ -73,7 +73,7 @@ func Spectrogram(ctx context.Context, p *media.PCM, v View) ([]byte, error) {
 	frames := max(1, int(math.Ceil(step/float64(v.NFFT/2))))
 	hop := step / float64(frames)
 
-	err := parallel(ctx, v.Cols, func() func(int) error {
+	err := Parallel(ctx, v.Cols, func() func(int) error {
 		sp := dsp.NewSpectrum(v.NFFT, v.Window)
 		rd := p.NewReader()
 		pow, peak := make([]float64, bins), make([]float64, bins)
@@ -111,7 +111,7 @@ func Waveform(ctx context.Context, p *media.PCM, v View) ([]float32, error) {
 	out := make([]float32, 3*v.Cols)
 	start := v.T0 * float64(p.Rate)
 	step := (v.T1 - v.T0) * float64(p.Rate) / float64(v.Cols)
-	err := parallel(ctx, v.Cols, func() func(int) error {
+	err := Parallel(ctx, v.Cols, func() func(int) error {
 		rd := p.NewReader()
 		const block = 1 << 15
 		raw, mono := make([]float32, block*p.Channels), make([]float32, block)

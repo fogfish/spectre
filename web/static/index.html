@@ -42,8 +42,11 @@
   <label title="Long windows resolve frequency, short windows resolve time">FFT <select id="nfft"><option>256<option>512<option>1024<option selected>2048<option>4096<option>8192<option>16384</select></label>
   <label>Window <select id="window"><option value="hann">Hann<option value="hamming">Hamming<option value="blackman-harris">Blackman-Harris<option value="rect">Rectangular</select></label>
   <label>Channel <select id="ch"><option value="mix">Mix<option value="l">Left<option value="r">Right<option value="side">Side (L−R)</select></label>
+  <label id="hear" hidden title="Compare a processed version with its original">Signal <select id="signal"><option value="">Processed<option value="before">Before<option value="removed">Removed</select></label>
   <label>Scale <select id="scale"><option value="log">Log<option value="mel">Mel<option value="linear">Linear</select></label>
   <label>Colors <select id="map"></select></label>
+  <button id="lasso" aria-pressed="false" title="Draw a free shape instead of a box (A)">Lasso</button>
+  <button id="rel" aria-pressed="false" title="Show how far levels exceed the usual level of each frequency. Reveals sounds buried in noise">Above noise</button>
   <span class="group">Level
     <input id="floor" type="number" min="-140" max="-10" step="5" aria-label="Lowest level, dBFS">
     <canvas id="legend" width="90" height="10"></canvas>
@@ -63,7 +66,7 @@
     <div id="status"><span id="readout" class="dim">Move the pointer over the spectrogram to read values</span></div>
     <div id="selection" hidden>
       <span id="selinfo"></span><span class="grow"></span>
-      <button id="selplay">Play</button><button id="selzoom" title="Z">Zoom</button><button id="selmute">Mute band</button><button id="selsolo">Solo band</button><button id="selmark" title="M">Mark</button><button id="selclear" title="Esc">Clear</button>
+      <button id="selplay">Play</button><button id="selzoom" title="Z">Zoom</button><button id="selmute">Mute band</button><button id="selsolo">Solo band</button><button id="selsave" title="Save the sound of the selected area as WAV">Save</button><button id="selfind" title="Find other places that sound like this">Find similar</button><button id="selmark" title="M">Mark</button><button id="selclear" title="Esc">Clear</button>
     </div>
     <div id="empty"><h1>Drop an audio file here</h1><p>or open one with the button above, or paste a YouTube link.</p><p id="health" class="dim"></p></div>
     <div id="busy" hidden><p id="busytext"></p><progress id="busybar" max="1"></progress></div>
@@ -73,6 +76,8 @@
     <nav role="tablist">
       <button role="tab" data-tab="findings" aria-selected="true">Findings</button>
       <button role="tab" data-tab="bands" aria-selected="false">Bands</button>
+      <button role="tab" data-tab="repair" aria-selected="false">Repair</button>
+      <button role="tab" data-tab="music" aria-selected="false">Music</button>
       <button role="tab" data-tab="markers" aria-selected="false">Markers</button>
       <button role="tab" data-tab="info" aria-selected="false">Info</button>
     </nav>
@@ -84,14 +89,40 @@
       <div class="bar" id="kinds"></div>
       <div class="bar"><label>Sort <select id="sort"><option value="severity">Severity<option value="t0">Time</select></label>
         <label><input id="showboxes" type="checkbox" checked> Highlight</label><span class="grow"></span><button id="csv">Save CSV</button></div>
+      <div class="bar"><button id="authentic" title="Look for cuts, copies and earlier lossy coding. Takes a while">Check for edits</button></div>
+      <ul id="notes" class="dim" hidden></ul>
       <ul id="findings"></ul>
     </div>
     <div class="tab" id="tab-bands" hidden>
       <div class="bar"><label>Split <select id="layout"><option value="named">Named bands<option value="octave">Octaves<option value="third">Third octaves</select></label>
         <span class="grow"></span><button id="allon">All on</button></div>
       <ul id="bandlist"></ul>
-      <div class="bar"><button id="export">Export filtered WAV</button></div>
+      <div class="bar"><button id="export">Export filtered WAV</button>
+        <select id="bits" aria-label="Export format"><option value="24">24 bit<option value="32">32 bit float</select></div>
       <p class="dim">M mutes a band, S plays only that band. Select an area of the spectrogram to mute or solo any other range. The export covers the selected time, or the whole recording.</p>
+    </div>
+    <div class="tab" id="tab-repair" hidden>
+      <div class="scroll">
+      <h3>Noise</h3>
+      <div class="bar"><label title="How far noise is lowered at most">Reduce by <input id="reduction" type="number" min="1" max="60" value="18"> dB</label>
+        <label title="Stronger removes more noise and more of the sound">Strength <input id="strength" type="range" min="0" max="1" step="0.05" value="0.5"></label></div>
+      <div class="bar"><button id="learn" title="Select a moment with noise only">Learn from selection</button><button data-op="denoise">Reduce noise</button></div>
+      <p class="dim" id="noiseinfo"></p>
+      <h3>Selected area</h3>
+      <div class="bar"><label>Gain <input id="gain" type="number" min="-120" max="60" value="12"> dB</label><button data-op="gain">Change level</button></div>
+      <div class="bar"><button data-op="isolate" title="Lower everything else by 60 dB">Isolate</button><button data-op="heal" title="Lower the area to the level before and after it">Heal</button></div>
+      <h3>Whole recording</h3>
+      <div class="bar"><button data-op="dehum">Remove hum</button><button data-op="declick">Repair clicks</button><button data-op="declip">Restore clipping</button><button data-op="fill" title="Up to 50 ms">Fill dropouts</button><button data-op="dereverb" title="Reduce the late reverberation of a room. Made for speech: sustained notes suffer">Reduce reverb</button><button data-op="level" title="Raise faint passages, limit peaks">Even out loudness</button></div>
+      <h3>Steps</h3>
+      <ol id="recipe"></ol>
+      <div class="bar"><button id="process" class="primary">Process</button></div>
+      <p class="dim">Processing makes a new version; the original stays. Then use Signal in the toolbar to hear what was removed: speech or music in it means that a step was too strong.</p>
+      </div>
+    </div>
+    <div class="tab" id="tab-music" hidden>
+      <div class="bar"><button id="tune">Analyse music</button><span class="dim">selection, or all</span></div>
+      <div class="bar"><select id="reference" aria-label="Reference recording"></select><button id="compare">Compare</button></div>
+      <div class="scroll" id="score"></div>
     </div>
     <div class="tab" id="tab-markers" hidden>
       <div class="bar"><button id="addmark">Add at playhead or selection</button></div>
@@ -110,6 +141,7 @@
     <tr><td>Shift+wheel, horizontal scroll<td>Move in time
     <tr><td>Alt+wheel, wheel on the frequency axis<td>Zoom frequency
     <tr><td>Drag on spectrogram<td>Select time and frequency
+    <tr><td>Lasso, then drag<td>Select a free shape
     <tr><td>Drag on waveform or ruler<td>Select time
     <tr><td>Shift+drag, drag the frequency axis<td>Move the view
     <tr><td>Click<td>Move the playhead, pick a finding
@@ -122,6 +154,8 @@
     <tr><td>+ − 0<td>Zoom in, zoom out, fit
     <tr><td>Z, Backspace<td>Zoom to selection, previous view
     <tr><td>N P<td>Next, previous finding
+    <tr><td>S<td>Play the selected area: its time and frequencies only
+    <tr><td>A<td>Lasso or box
     <tr><td>L M Esc<td>Loop, add marker, clear selection
   </table>
   <form method="dialog"><button>Close</button></form>
