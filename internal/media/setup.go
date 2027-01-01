@@ -49,29 +49,34 @@ func InstallYTDLP(ctx context.Context, binDir string) (string, error) {
 	if want == "" {
 		return "", errors.New("release has no checksum for " + asset)
 	}
-	body, err := fetch(ctx, ytdlpRelease+asset)
-	if err != nil {
-		return "", err
-	}
-	defer body.Close()
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		return "", err
 	}
-	tmp, err := os.CreateTemp(binDir, "download-*")
+	path := filepath.Join(binDir, ytdlpName())
+	return path, Fetch(ctx, ytdlpRelease+asset, want, path, 0o755)
+}
+
+// Fetch downloads a file and puts it at path if its SHA-256 digest is sum.
+func Fetch(ctx context.Context, url, sum, path string, mode os.FileMode) error {
+	body, err := fetch(ctx, url)
 	if err != nil {
-		return "", err
+		return err
+	}
+	defer body.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(path), "download-*")
+	if err != nil {
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	h := sha256.New()
 	_, err = io.Copy(io.MultiWriter(tmp, h), body)
-	if err = errors.Join(err, tmp.Chmod(0o755), tmp.Close()); err != nil {
-		return "", err
+	if err = errors.Join(err, tmp.Chmod(mode), tmp.Close()); err != nil {
+		return err
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != want {
-		return "", fmt.Errorf("checksum mismatch: %s != %s", got, want)
+	if got := hex.EncodeToString(h.Sum(nil)); got != sum {
+		return fmt.Errorf("checksum mismatch: %s != %s", got, sum)
 	}
-	path := filepath.Join(binDir, ytdlpName())
-	return path, os.Rename(tmp.Name(), path)
+	return os.Rename(tmp.Name(), path)
 }
 
 func fetch(ctx context.Context, url string) (io.ReadCloser, error) {

@@ -40,13 +40,28 @@ type Report struct {
 	Findings    []Finding `json:"findings"`
 	// Omitted counts findings dropped per kind because of maxPerKind.
 	Omitted map[string]int `json:"omitted,omitempty"`
+	// Birds is the least score accepted by the latest search for birds, 0 if
+	// there was none. Analyze does not search for them.
+	Birds float64 `json:"birds,omitempty"`
+}
+
+// Replace puts findings of one kind in place of the former ones.
+func (r *Report) Replace(kind string, list []Finding) {
+	all := slices.DeleteFunc(slices.Clone(r.Findings), func(f Finding) bool { return f.Kind == kind })
+	before := r.Omitted
+	r.Findings, r.Omitted = limit(append(all, list...))
+	for k, n := range before {
+		if k != kind {
+			r.Omitted[k] = n
+		}
+	}
 }
 
 const maxPerKind = 150
 
-// Kinds lists what Analyze can find.
+// Kinds lists what can be found; birds are searched separately.
 var Kinds = []string{"clipping", "click", "dropout", "silence", "hum", "tone", "bandlimit",
-	"vehicle", "event", "burst", "phase", "balance", "dc"}
+	"vehicle", "event", "burst", "phase", "balance", "dc", "bird"}
 
 // Analyze runs all detectors. Sensitivity is 0..1, 0.5 is the default.
 func Analyze(ctx context.Context, p *media.PCM, sensitivity float64, progress func(float64)) (*Report, error) {

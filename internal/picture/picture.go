@@ -24,6 +24,7 @@ type Options struct {
 	NFFT     int
 	Channel  string
 	Relative bool    // levels above the median of each frequency
+	Lines    bool    // levels above the median of the neighbouring frequencies
 	Floor    float64 // dB
 	Ceil     float64
 }
@@ -103,6 +104,12 @@ func spectrogram(ctx context.Context, p *media.PCM, o Options) (image.Image, err
 		}
 		floor = a.Median
 	}
+	var lines []float32
+	if o.Lines {
+		if lines, err = analysis.Lines(ctx, m, p, v); err != nil {
+			return nil, err
+		}
+	}
 	perColumn := math.Max(1, (o.T1-o.T0)*float64(p.Rate)/float64(v.Cols*o.NFFT/2))
 	rows := cv.area.Dy()
 	lo, hi := math.Log2(o.F0), math.Log2(o.F1)
@@ -112,6 +119,9 @@ func spectrogram(ctx context.Context, p *media.PCM, o Options) (image.Image, err
 		a, b := freq(y-0.5/float64(rows))/hz, freq(y+0.5/float64(rows))/hz
 		level, n := -200.0, 1.0
 		at := func(k int) float64 {
+			if lines != nil {
+				return float64(lines[c*bins+k])
+			}
 			return float64(m[c*bins+k])/analysis.QScale - analysis.QFloor - floor[k]
 		}
 		if b-a < 1.5 {
@@ -126,6 +136,10 @@ func spectrogram(ctx context.Context, p *media.PCM, o Options) (image.Image, err
 		}
 		if o.Relative {
 			level -= analysis.PeakBias(perColumn * n)
+		}
+		if o.Lines {
+			// The median holds the peaks of the frames already, not of the bins.
+			level -= analysis.PeakBias(perColumn*n) - analysis.PeakBias(perColumn)
 		}
 		return (level - o.Floor) / (o.Ceil - o.Floor)
 	})

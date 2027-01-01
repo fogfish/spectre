@@ -22,6 +22,7 @@ import (
 	"unsafe"
 
 	"github.com/fogfish/spectre/internal/analysis"
+	"github.com/fogfish/spectre/internal/birds"
 	"github.com/fogfish/spectre/internal/dsp"
 	"github.com/fogfish/spectre/internal/media"
 )
@@ -78,6 +79,7 @@ func New(store *Store, static fs.FS, remote bool) http.Handler {
 	handle("DELETE /api/tracks/{id}", s.remove)
 	handle("PUT /api/tracks/{id}/markers", s.markers)
 	handle("POST /api/tracks/{id}/analyze", s.analyze)
+	handle("POST /api/tracks/{id}/birds", s.birds)
 	handle("GET /api/tracks/{id}/report", s.report)
 	handle("GET /api/tracks/{id}/audio.wav", s.audio)
 	handle("GET /api/tracks/{id}/export.wav", s.export)
@@ -147,7 +149,9 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 
 func (s *server) health(w http.ResponseWriter, _ *http.Request) error {
 	has := func(name string) bool { _, err := exec.LookPath(name); return err == nil }
+	_, listens := birds.Open(s.store.BinDir())
 	return reply(w, http.StatusOK, map[string]bool{
+		"birds":  listens,
 		"ffmpeg": has("ffmpeg") && has("ffprobe"),
 		"ytdlp":  media.YTDLP(s.store.BinDir()) != "",
 	})
@@ -248,6 +252,33 @@ func (s *server) analyze(w http.ResponseWriter, r *http.Request) error {
 		return httpError{http.StatusConflict, "the track is busy"}
 	}
 	return reply(w, http.StatusAccepted, struct{}{})
+}
+
+func (s *server) birds(w http.ResponseWriter, r *http.Request) error {
+	var req struct{ Sensitivity float64 }
+	if err := decode(w, r, &req); err != nil {
+		return err
+	}
+	if err := s.listen(r.PathValue("id"), req.Sensitivity); err != nil {
+		return err
+	}
+	return reply(w, http.StatusAccepted, struct{}{})
+}
+
+// listen starts the search for birds.
+func (s *server) listen(id string, sensitivity float64) error {
+	t, err := s.store.Get(id)
+	if err != nil {
+		return err
+	}
+	m, ok := birds.Open(s.store.BinDir())
+	if !ok {
+		return httpError{http.StatusServiceUnavailable, birds.ErrNotInstalled.Error()}
+	}
+	if t.Status != Ready || !s.store.FindBirds(id, m, sensitivity) {
+		return errBusy
+	}
+	return nil
 }
 
 func (s *server) report(w http.ResponseWriter, r *http.Request) error {

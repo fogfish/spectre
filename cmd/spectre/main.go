@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fogfish/spectre/internal/birds"
 	"github.com/fogfish/spectre/internal/media"
 	"github.com/fogfish/spectre/internal/server"
 	"github.com/fogfish/spectre/web"
@@ -40,7 +41,7 @@ func run() error {
 	dev := flag.String("dev", "", "serve the web interface from this directory instead of the embedded copy")
 	noOpen := flag.Bool("no-open", false, "do not open the browser")
 	flag.Usage = func() {
-		fmt.Fprint(flag.CommandLine.Output(), "Usage:\n  spectre [flags]        start the tool\n  spectre [flags] setup  install yt-dlp, required for YouTube\n\nFlags:\n")
+		fmt.Fprint(flag.CommandLine.Output(), "Usage:\n  spectre [flags]        start the tool\n  spectre [flags] setup  install yt-dlp, required for YouTube\n  spectre [flags] setup birds\n                         install BirdNET, required to find birds (about 500 MB)\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -51,6 +52,17 @@ func run() error {
 	switch flag.Arg(0) {
 	case "":
 	case "setup":
+		switch flag.Arg(1) {
+		case "":
+		case "birds":
+			err := birds.Install(ctx, filepath.Join(*data, "bin"), func(s string) { fmt.Println(s) })
+			if err == nil {
+				fmt.Println("installed BirdNET")
+			}
+			return err
+		default:
+			return fmt.Errorf("unknown setup %q", flag.Arg(1))
+		}
 		path, err := media.InstallYTDLP(ctx, filepath.Join(*data, "bin"))
 		if err == nil {
 			fmt.Println("installed", path)

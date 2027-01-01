@@ -20,6 +20,7 @@ Separate detectors run after import. Each finding has a time and frequency box, 
 | event, burst | third octave energy 8 dB above the 90th percentile of the surrounding minute, without similar peers within 30 s |
 | bandlimit | cliff of 20 dB in the average spectrum with nothing above |
 | vehicle | harmonic series of an engine or rotor, a horn, a falling whine, or a smooth swell of noise, see [ADR 24](0024-vehicles.md) |
+| bird | named by a trained model and only on request, the exception to this record, see [ADR 26](0026-birds.md) |
 | phase, balance, dc | negative channel correlation, 6 dB level difference, offset over 0.5 % |
 
 One sensitivity slider scales all thresholds by a factor of 0.5 to 2. At most 150 findings per kind are kept, the most severe first, and the interface shows how many were found in total.

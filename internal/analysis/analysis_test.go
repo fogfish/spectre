@@ -217,6 +217,47 @@ func TestSpectrogramAndWaveform(t *testing.T) {
 	}
 }
 
+func TestLinesShowTonesAndHideSteps(t *testing.T) {
+	t.Parallel()
+	x := noise(10)
+	sine(x, 3000, 0.01, 0, 10)
+	for i := 5 * rate; i < 5*rate+rate/4; i++ {
+		x[i] *= 10 // a broadband thump
+	}
+	p, v := pcm(t, 1, x), View{T1: 10, Cols: 200, NFFT: 2048, Window: "hann", Channel: "mix"}
+	m, err := Spectrogram(context.Background(), p, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := Lines(context.Background(), m, p, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bins = 1025
+	at := func(c, k int) float64 { return float64(l[c*bins+k]) }
+	if tone := at(50, 128); tone < 12 {
+		t.Errorf("tone %f dB", tone)
+	}
+	quiet, thump := 0.0, 0.0
+	for k := 300; k < 800; k++ {
+		quiet += at(50, k) / 500
+		thump += at(102, k) / 500
+	}
+	if math.Abs(quiet) > 1.5 || math.Abs(thump) > 1.5 {
+		t.Errorf("noise %f dB, thump %f dB", quiet, thump)
+	}
+	// The same numbers are in web/test.
+	q, out := make([]byte, 100), make([]float32, 100)
+	for i := range q {
+		q[i] = byte(i)
+	}
+	q[50] = 220
+	flatten(q, out)
+	if out[0] != float32((0-10)/QScale) || math.Abs(float64(out[50])-169/QScale) > 1e-5 || out[99] != float32((99-89)/QScale) {
+		t.Errorf("%v %v %v", out[0], out[50]*QScale, out[99]*QScale)
+	}
+}
+
 func TestDegenerateInputs(t *testing.T) {
 	t.Parallel()
 	for _, n := range []int{0, 1, 100, 5000} {
@@ -429,6 +470,59 @@ func TestAircraftFlyingOver(t *testing.T) {
 	}
 	if f = vehicle(t, steady); len(f) != 0 {
 		t.Errorf("steady: %+v", f)
+	}
+}
+
+// glide adds a tone whose pitch follows f.
+func glide(x []float64, a, t0, t1 float64, f func(t float64) float64) {
+	phase := 0.0
+	for i := int(t0 * rate); i < int(t1*rate); i++ {
+		s := float64(i) / rate
+		phase += 2 * math.Pi * f(s) / rate
+		x[i] += a * min(1, (s-t0)/0.5, (t1-s)/0.5) * math.Sin(phase)
+	}
+}
+
+func TestPropellerFlyingOver(t *testing.T) {
+	t.Parallel()
+	// A faint drone without overtones, as of a propeller far away.
+	const v, near, at = 80.0, 2000.0, 45.0 // m/s, m, s
+	x := noise(90)
+	glide(x, 0.003, 5, 85, func(s float64) float64 {
+		s -= at
+		return 103 / (1 + v*v*s/math.Hypot(near, v*s)/soundSpeed)
+	})
+	f := vehicle(t, x)
+	if len(f) != 1 || f[0].Title != "Possible aircraft flying over" || f[0].T0 > at || f[0].T1 < at || f[0].F1 > 250 {
+		t.Errorf("%+v", f)
+	}
+	// A short whine or engine within the drone does not hide it.
+	glide(x, 0.01, 41, 49, func(s float64) float64 { return 1500 - 20*(s-41) })
+	engine(x, 0.01, 60, 65, func(float64) float64 { return 40 })
+	drones := 0
+	for _, f := range vehicle(t, x) {
+		if f.Title == "Possible aircraft flying over" && f.T1-f.T0 > 20 {
+			drones++
+		}
+	}
+	if drones != 1 {
+		t.Errorf("%d drones under other sounds", drones)
+	}
+	for name, pitch := range map[string]func(float64) float64{
+		"steady":  func(float64) float64 { return 103 },
+		"rising":  func(s float64) float64 { return 95 + 0.2*s },
+		"wobbles": func(s float64) float64 { return 110 - 0.1*s + 4*math.Sin(2*math.Pi*s/15) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := noise(90)
+			glide(x, 0.003, 5, 85, pitch)
+			for _, f := range vehicle(t, x) {
+				if f.Title == "Possible aircraft flying over" {
+					t.Errorf("%+v", f)
+				}
+			}
+		})
 	}
 }
 

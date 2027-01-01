@@ -11,9 +11,21 @@ import (
 	"github.com/fogfish/spectre/internal/media"
 )
 
-const (
-	lineLow  = 250.0  // Hz
-	lineHigh = 3500.0 // insects are above
+// search is a band where lines are looked for, and the window that suits it:
+// long windows separate low lines from noise, short ones follow fast changes.
+type search struct {
+	low, high float64 // Hz
+	window    float64 // seconds
+	least     float64 // seconds, the shortest fall of an aircraft
+	gap       float64 // seconds without a peak that a line survives
+	trend     float64 // seconds between the pitches compared for wobble
+	over      float64 // dB, median of a falling line at default sensitivity
+}
+
+var (
+	whine = search{low: 250, high: 3500, window: 0.17, least: 5, gap: 0.5, trend: 0.26} // insects are above
+	// Engines that change speed are common here: only strong lines count.
+	drone = search{low: 60, high: 250, window: 1.4, least: 20, gap: 3, trend: 4, over: 14}
 )
 
 // peak is a narrow maximum of the spectrum at one moment.
@@ -30,12 +42,12 @@ func (l *line) start() int { return l.t[0] }
 func (l *line) end() int   { return l.t[len(l.t)-1] }
 
 // peaksOf lists narrow peaks at every frame and the frame step in seconds.
-func peaksOf(ctx context.Context, p *media.PCM, least float64) ([][]peak, float64, error) {
-	n := fftSize(p.Rate, 0.17)
+func peaksOf(ctx context.Context, p *media.PCM, band search, least float64) ([][]peak, float64, error) {
+	n := fftSize(p.Rate, band.window)
 	hop := n / 4
 	frames := int(p.Frames / int64(hop))
 	hz := float64(p.Rate) / float64(n)
-	from, to := int(lineLow/hz), min(n/2-1, int(lineHigh/hz))
+	from, to := int(band.low/hz), min(n/2-1, int(band.high/hz))
 	out := make([][]peak, frames)
 	const around = 20 // bins to either side
 	err := Parallel(ctx, frames, func() func(int) error {
@@ -116,7 +128,6 @@ func link(peaks [][]peak, least, tol float64, gap int) []*line {
 }
 
 const (
-	flyLeast  = 5.0  // seconds; a car nearby passes sooner
 	flyFall   = 1.05 // ratio of pitch
 	flyOver   = 8.0  // dB above the surroundings
 	hornLow   = 280.0
@@ -129,23 +140,28 @@ const (
 
 // flyovers finds aircraft by a faint whine of engines whose pitch falls for
 // many seconds. The pitch of a source that passes at distance d with speed v
-// changes during about d/v: seconds mean that it is far and fast.
-func flyovers(peaks [][]peak, dt, k float64) []Finding {
+// changes during about d/v: seconds mean that it is far and fast. The drone of
+// propellers and rotors is lower, and falls for longer.
+func flyovers(peaks [][]peak, band search, dt, k float64) []Finding {
 	type fall struct {
 		t0, t1, hi, lo, from, to, over float64
 	}
 	var all []fall
-	for _, l := range link(peaks, flyOver, 0.012, int(0.5/dt)) {
+	for _, l := range link(peaks, flyOver, 0.012, int(band.gap/dt)) {
 		n, sec := len(l.t), float64(l.end()-l.start()+1)*dt
 		// Chance alignments of noise fill less than half of the frames.
-		if sec < flyLeast || float64(n)*dt/sec < 0.45+0.1*k {
+		if sec < band.least || float64(n)*dt/sec < 0.45+0.1*k {
+			continue
+		}
+		if median(l.over) < max(flyOver, band.over*math.Sqrt(k)) {
 			continue
 		}
 		e := n/8 + 1
 		a, b := median(l.f[:e]), median(l.f[n-e:])
 		up, down := 0.0, 0.0
-		for i := 6; i < n; i += 6 {
-			if d := l.f[i] - l.f[i-6]; d > 0 {
+		step := max(1, int(math.Round(band.trend/dt)))
+		for i := step; i < n; i += step {
+			if d := l.f[i] - l.f[i-step]; d > 0 {
 				up += d
 			} else {
 				down -= d

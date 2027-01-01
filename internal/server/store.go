@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/fogfish/spectre/internal/analysis"
+	"github.com/fogfish/spectre/internal/birds"
 	"github.com/fogfish/spectre/internal/media"
 	"github.com/fogfish/spectre/internal/restore"
 )
@@ -28,6 +29,7 @@ const (
 	Decoding    = "decoding"
 	Processing  = "processing"
 	Analyzing   = "analyzing"
+	Listening   = "listening" // for birds
 	Ready       = "ready"
 	Failed      = "failed"
 )
@@ -320,6 +322,52 @@ func (s *Store) analyze(ctx context.Context, id string, p *media.PCM, sensitivit
 	if err != nil {
 		return fmt.Errorf("analysis failed: %w", err)
 	}
+	// The sound is the same, so birds found earlier remain.
+	if old, err := s.readReport(id); err == nil && old.Birds > 0 {
+		rep.Birds = old.Birds
+		rep.Replace(birds.Kind, slices.DeleteFunc(old.Findings, func(f analysis.Finding) bool { return f.Kind != birds.Kind }))
+		if n := old.Omitted[birds.Kind]; n > 0 {
+			rep.Omitted[birds.Kind] = n
+		}
+	}
+	if err := writeJSON(s.path(id, "report.json"), rep); err != nil {
+		return err
+	}
+	return s.stage(id, Ready)
+}
+
+// FindBirds searches for birds and adds them to the report. It returns false
+// if the track is busy.
+func (s *Store) FindBirds(id string, m birds.Model, sensitivity float64) bool {
+	return s.run(id, Listening, func(ctx context.Context) error {
+		err := s.findBirds(ctx, id, m, birds.LeastScore(sensitivity))
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		// The recording and its former findings are still good.
+		slog.Error("search for birds failed", "track", id, "err", err)
+		return s.update(id, true, func(t *Track) { t.Status, t.Error = Ready, "search for birds failed: "+err.Error() })
+	})
+}
+
+func (s *Store) findBirds(ctx context.Context, id string, m birds.Model, least float64) error {
+	t, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	rep, err := s.readReport(id)
+	if err != nil {
+		return err
+	}
+	if err := s.stage(id, Listening); err != nil {
+		return err
+	}
+	list, err := m.Find(ctx, s.path(id, "audio.f32"), t.Format, least, s.progress(id))
+	if err != nil {
+		return err
+	}
+	rep.Birds = least
+	rep.Replace(birds.Kind, list)
 	if err := writeJSON(s.path(id, "report.json"), rep); err != nil {
 		return err
 	}

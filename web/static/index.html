@@ -47,6 +47,7 @@
   <label>Colors <select id="map"></select></label>
   <button id="lasso" aria-pressed="false" title="Draw a free shape instead of a box (A)">Lasso</button>
   <button id="rel" aria-pressed="false" title="Show how far levels exceed the usual level of each frequency. Reveals sounds buried in noise">Above noise</button>
+  <button id="lines" aria-pressed="false" title="Show how far levels exceed the neighbouring frequencies at the same moment. Reveals faint engines, aircraft and hum; hides wind, steps and clicks. Long FFT windows suit low sounds">Lines</button>
   <span class="group">Level
     <input id="floor" type="number" min="-140" max="-10" step="5" aria-label="Lowest level, dBFS">
     <canvas id="legend" width="90" height="10"></canvas>
@@ -89,7 +90,8 @@
       <div class="bar" id="kinds"></div>
       <div class="bar"><label>Sort <select id="sort"><option value="severity">Severity<option value="t0">Time</select></label>
         <label><input id="showboxes" type="checkbox" checked> Highlight</label><span class="grow"></span><button id="csv">Save CSV</button></div>
-      <div class="bar"><button id="authentic" title="Look for cuts, copies and earlier lossy coding. Takes a while">Check for edits</button></div>
+      <div class="bar"><button id="authentic" title="Look for cuts, copies and earlier lossy coding. Takes a while">Check for edits</button>
+        <button id="birds" title="Name birds by their voices with the BirdNET model, on this computer. Uses the sensitivity above. Takes about 2 minutes per hour of sound">Find birds</button></div>
       <ul id="notes" class="dim" hidden></ul>
       <ul id="findings"></ul>
     </div>

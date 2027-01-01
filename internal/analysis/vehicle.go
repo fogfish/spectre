@@ -179,12 +179,23 @@ func vehicles(ctx context.Context, p *media.PCM, k float64) ([]Finding, error) {
 		}
 	}
 	out = slices.DeleteFunc(out, tr.musical)
-	peaks, dt, err := peaksOf(ctx, p, min(flyOver, hornOver*math.Sqrt(k)))
+	peaks, dt, err := peaksOf(ctx, p, whine, min(flyOver, hornOver*math.Sqrt(k)))
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range flyovers(peaks, dt, k) {
-		if !slices.ContainsFunc(engines, func(m Finding) bool { return sameTime(f, m) }) {
+	low, lowDT, err := peaksOf(ctx, p, drone, flyOver)
+	if err != nil {
+		return nil, err
+	}
+	// A drone lasts long: an engine heard for a moment of it does not explain it.
+	known := engines
+	for _, f := range flyovers(low, drone, lowDT, k) {
+		if !slices.ContainsFunc(engines, func(m Finding) bool { return min(f.T1, m.T1)-max(f.T0, m.T0) > 0.5*(f.T1-f.T0) }) {
+			out, known = append(out, f), append(known, f)
+		}
+	}
+	for _, f := range flyovers(peaks, whine, dt, k) {
+		if !slices.ContainsFunc(known, func(m Finding) bool { return sameTime(f, m) }) {
 			out = append(out, f)
 		}
 	}

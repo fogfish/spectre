@@ -23,7 +23,7 @@ function el(tag, props = {}, ...children) {
 // ---------------------------------------------------------------- state
 
 const player = new Player()
-const defaults = { nfft: '2048', window: 'hann', ch: 'mix', scale: 'log', map: 'magma', floor: -100, ceil: -10, layout: 'named', rel: false, relfloor: 0, relceil: 40 }
+const defaults = { nfft: '2048', window: 'hann', ch: 'mix', scale: 'log', map: 'magma', floor: -100, ceil: -10, layout: 'named', rel: false, relfloor: 0, relceil: 40, lines: false, linesfloor: 0, linesceil: 15 }
 let saved = {}
 try { saved = JSON.parse(localStorage.getItem('spectre')) ?? {} } catch { /* damaged settings are ignored */ }
 const opt = { ...defaults, ...saved }
@@ -53,6 +53,9 @@ const views = new Map() // last view per recording
 const nyq = () => track.rate / 2
 const scale = () => sc.freqScale(opt.scale, view.f0, view.f1)
 const span = () => view.t1 - view.t0
+// What levels are compared with: nothing, the usual level ('rel') or the neighbouring frequencies ('lines')
+const against = () => opt.lines ? 'lines' : opt.rel ? 'rel' : ''
+const levels = () => [opt[against() + 'floor'], opt[against() + 'ceil']]
 const kindOn = f => !hidden.has(f.kind)
 
 // ---------------------------------------------------------------- server
@@ -210,7 +213,10 @@ async function show(t) {
   track.status = t.status
   $('rescan').disabled = t.status !== 'ready' && t.status !== 'failed'
   $('rescan').textContent = t.status === 'analyzing' ? `Scanning ${Math.round(t.progress * 100)} %` : 'Scan again'
+  $('birds').disabled = t.status !== 'ready'
+  $('birds').textContent = t.status === 'listening' ? `Listening ${Math.round(t.progress * 100)} %` : 'Find birds'
   if (state === seen) return
+  const listened = seen === t.id + 'listening'
   seen = state
   if (t.status === 'failed') toast(t.error)
   if (t.status === 'ready') {
@@ -219,6 +225,12 @@ async function show(t) {
     report = r
     current = null
     $('sens').value = report.sensitivity
+    if (t.error) toast(t.error)
+    else if (listened) {
+      const n = new Set(report.findings.filter(f => f.kind === 'bird').map(f => f.title)).size
+      hidden.delete('bird')
+      toast(n ? `${n} species of birds found` : 'No birds were found at this sensitivity')
+    }
   }
   renderFindings()
   renderInfo()
@@ -276,16 +288,19 @@ function paint() {
 
 let table, tableKey
 function image(d, h) {
-  const rel = opt.rel && noise?.key === d.key, [floor, ceil] = rel ? [opt.relfloor, opt.relceil] : [opt.floor, opt.ceil]
-  const tk = [opt.map, floor, ceil, rel].join()
-  if (tk !== tableKey) { table = sc.lut(opt.map, floor, ceil, rel); tableKey = tk }
+  const lines = opt.lines, rel = !lines && opt.rel && noise?.key === d.key
+  const [floor, ceil] = lines || rel ? levels() : [opt.floor, opt.ceil]
+  const tk = [opt.map, floor, ceil, rel, lines].join()
+  if (tk !== tableKey) { table = sc.lut(opt.map, floor, ceil, rel || lines); tableKey = tk }
   const key = [tk, opt.scale, view.f0, view.f1, h].join()
   if (d.imageKey !== key) {
     d.image ??= document.createElement('canvas')
     if (d.image.width !== d.cols || d.image.height !== h) { d.image.width = d.cols; d.image.height = h }
     const g = d.image.getContext('2d'), px = g.createImageData(d.cols, h)
-    sc.raster(d, scale(), h, table, new Uint32Array(px.data.buffer), rel ? noise.median : null,
-      Math.ceil((d.t1 - d.t0) * track.rate / d.cols / (+opt.nfft / 2)))
+    const nfft = 2 * (d.bins - 1), perColumn = (d.t1 - d.t0) * track.rate / d.cols, frames = Math.ceil(perColumn / (nfft / 2))
+    if (lines) d.lines ??= sc.lines(d, Math.round(2 * nfft / perColumn))
+    sc.raster(lines ? { ...d, data: d.lines } : d, scale(), h, table, new Uint32Array(px.data.buffer),
+      lines ? sc.linesBase(d.bins, frames) : rel ? noise.median : null, frames)
     g.putImageData(px, 0, 0)
     d.imageKey = key
   }
@@ -1207,7 +1222,7 @@ function exportPNG() {
   g.fillStyle = INK
   g.font = `${13 * r}px system-ui, sans-serif`
   g.textBaseline = 'middle'
-  g.fillText(`${track.name}  ·  FFT ${opt.nfft} ${opt.window}${signal ? `  ·  ${signal}` : ''}  ·  ${opt.rel ? `${opt.relfloor} to ${opt.relceil} dB above noise` : `${opt.floor} to ${opt.ceil} dBFS`}`, 8 * r, head / 2)
+  g.fillText(`${track.name}  ·  FFT ${opt.nfft} ${opt.window}${signal ? `  ·  ${signal}` : ''}  ·  ${levels().join(' to ')} ${{ rel: 'dB above noise', lines: 'dB above neighbouring frequencies' }[against()] ?? 'dBFS'}`, 8 * r, head / 2)
   let y = head
   for (const [a, b] of parts) { if (a) g.drawImage($(a), 0, y); g.drawImage($(b), ax, y); y += $(b).height }
   g.drawImage($('over'), ax, y - $('over').height)
@@ -1222,15 +1237,15 @@ const press = id => { const b = $(id); b.ariaPressed = String(b.ariaPressed !== 
 
 $('map').replaceChildren(...sc.COLORMAPS.map(m => el('option', { value: m, textContent: m[0].toUpperCase() + m.slice(1) })))
 for (const id of ['nfft', 'window', 'ch', 'scale', 'map', 'floor', 'ceil', 'layout']) {
-  const name = () => (opt.rel && (id === 'floor' || id === 'ceil') ? 'rel' : '') + id
+  const name = () => (id === 'floor' || id === 'ceil' ? against() : '') + id
   $(id).value = opt[name()]
   if (!$(id).value) $(id).value = opt[name()] = defaults[name()]
   on(id, 'change', () => {
     let v = $(id).value
     if (id === 'floor' || id === 'ceil') {
-      const [lo, hi, a, b] = opt.rel ? [-20, 90, opt.relfloor, opt.relceil] : [-140, 10, opt.floor, opt.ceil]
+      const [lo, hi] = against() ? [-20, 90] : [-140, 10], [a, b] = levels(), gap = opt.lines ? 5 : 10
       v = Number.isFinite(parseFloat(v)) ? clamp(parseFloat(v), lo, hi) : defaults[name()]
-      v = id === 'floor' ? Math.min(v, b - 10) : Math.max(v, a + 10)
+      v = id === 'floor' ? Math.min(v, b - gap) : Math.max(v, a + gap)
       $(id).value = v
     }
     opt[name()] = v
@@ -1245,16 +1260,18 @@ for (const id of ['nfft', 'window', 'ch', 'scale', 'map', 'floor', 'ceil', 'layo
 }
 paintLegend()
 const showRel = () => {
-  $('rel').ariaPressed = String(opt.rel)
+  for (const id of ['rel', 'lines']) $(id).ariaPressed = String(against() === id)
   for (const id of ['floor', 'ceil']) {
-    $(id).min = opt.rel ? -20 : -140
-    $(id).max = opt.rel ? 90 : 10
-    $(id).value = opt[(opt.rel ? 'rel' : '') + id]
+    $(id).min = against() ? -20 : -140
+    $(id).max = against() ? 90 : 10
+    $(id).value = opt[against() + id]
   }
 }
 showRel()
-on('rel', 'click', () => {
-  opt.rel = !opt.rel
+for (const id of ['rel', 'lines']) on(id, 'click', () => {
+  const now = against() !== id
+  opt.rel = opt.lines = false
+  opt[id] = now
   localStorage.setItem('spectre', JSON.stringify(opt))
   showRel()
   load(0)
@@ -1321,6 +1338,11 @@ on('sort', 'change', renderFindings)
 on('showboxes', 'change', draw)
 on('rescan', 'click', guard(async () => {
   await api('POST', `tracks/${track.id}/analyze`, JSON.stringify({ sensitivity: +$('sens').value }))
+  refresh()
+}))
+on('birds', 'click', guard(async () => {
+  await api('POST', `tracks/${track.id}/birds`, JSON.stringify({ sensitivity: +$('sens').value }))
+  seen = '' // report the outcome even if it comes before the next poll
   refresh()
 }))
 for (const b of document.querySelectorAll('nav button')) b.addEventListener('click', () => openTab(b.dataset.tab))

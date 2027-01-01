@@ -4,7 +4,7 @@ import { bandLayout, design, isFull, passRanges, subtract, union } from '../stat
 import { enclose, polygon, spans } from '../static/lasso.js'
 import { Stretch } from '../static/stretch.js'
 import { Timeline, Wav } from '../static/wav.js'
-import { color, fmtHz, fmtTime, freqScale, freqTicks, linearTicks, lut, note, peakBias, raster, timeTicks, toDB } from '../static/scale.js'
+import { color, fmtHz, fmtTime, freqScale, freqTicks, linearTicks, lines, linesBase, lut, note, peakBias, raster, timeTicks, toDB } from '../static/scale.js'
 
 const gain = (h, rate, f) => {
   let re = 0, im = 0
@@ -88,6 +88,23 @@ test('levels relative to noise', () => {
   assert.ok(Math.abs(loud - 30 + peakBias(3)) < 1.5, `${loud}`)
   assert.equal(lut('gray', 0, 40, true)[100], 0xff000000)
   assert.equal(lut('gray', 0, 40, true)[168], 0xffffffff)
+})
+
+test('lines stand out of their surroundings', () => {
+  // The same numbers are in internal/analysis/analysis_test.go.
+  const ramp = Uint8Array.from({ length: 100 }, (_, i) => i === 50 ? 220 : i)
+  const one = lines({ data: ramp, cols: 1, bins: 100 }, 0)
+  assert.deepEqual([one[0], one[50], one[99]], [90, 255, 110])
+  const bins = 513, cols = 9, data = new Uint8Array(cols * bins).fill(60)
+  data.fill(150, 4 * bins, 5 * bins) // a step
+  for (let c = 0; c < cols; c++) data[c * bins + 256] += 34 // a steady line of 20 dB
+  for (const half of [0, 2, 50]) {
+    const l = lines({ data, cols, bins }, half)
+    for (let c = 0; c < cols; c++) assert.deepEqual([l[c * bins + 100], l[c * bins + 256]], [100, 134])
+    const h = 200, out = new Uint32Array(cols * h)
+    raster({ data: l, cols, bins, hz: 24000 / 512 }, freqScale('linear', 0, 24000), h, Uint32Array.from({ length: 256 }, (_, i) => i), out, linesBase(bins, 8), 8)
+    assert.ok(Math.max(...out) > 125 && Math.max(...out) <= 134 && out[0] > 85 && out[0] <= 100, `${Math.max(...out)} ${out[0]}`)
+  }
 })
 
 test('lasso', () => {

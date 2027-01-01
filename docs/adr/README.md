@@ -1,6 +1,6 @@
 # Architecture decision records
 
-Records 1–13 were accepted on 2026-12-31, 14–25 on 2027-01-01.
+Records 1–13 were accepted on 2026-12-31, 14–26 on 2027-01-01.
 
 1. [Go backend with an embedded web interface](0001-go-backend-with-embedded-web-ui.md)
 2. [ffmpeg decodes every input](0002-ffmpeg-for-decoding.md)
@@ -27,3 +27,5 @@ Records 1–13 were accepted on 2026-12-31, 14–25 on 2027-01-01.
 23. [Free-form selections, and hearing only what is selected](0023-lasso-and-area-playback.md)
 24. [Vehicles are found by harmonic series, lines and smooth swells](0024-vehicles.md)
 25. [Playback schedules samples on the audio clock](0025-playback-clock.md)
+26. [Birds are named by BirdNET on this computer](0026-birds.md)
+27. [A view of narrow lines](0027-lines-view.md)

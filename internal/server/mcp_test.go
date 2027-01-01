@@ -62,7 +62,7 @@ func TestAgentLoop(t *testing.T) {
 		t.Errorf("%s", r)
 	}
 	var list struct{ Tools []struct{ Name string } }
-	if _ = json.Unmarshal(rpc(t, ts.URL, "tools/list", nil), &list); len(list.Tools) != 12 {
+	if _ = json.Unmarshal(rpc(t, ts.URL, "tools/list", nil), &list); len(list.Tools) != 13 {
 		t.Errorf("%+v", list)
 	}
 
@@ -120,6 +120,12 @@ func TestAgentLoop(t *testing.T) {
 		if img, err := png.Decode(bytes.NewReader(raw)); err != nil || img.Bounds().Dx() < 600 {
 			t.Errorf("%s: %v", kind, err)
 		}
+	}
+	if bad, out = use(t, ts.URL, "render_picture", object{"id": id, "lines": true}); bad || !strings.Contains(out[0].Text, "neighbouring") {
+		t.Errorf("lines: %+v", out[0])
+	}
+	if bad, _ = use(t, ts.URL, "render_picture", object{"id": id, "lines": true, "relative": true}); !bad {
+		t.Error("lines and relative together")
 	}
 	for name, a := range map[string]object{"list_recordings": {}, "describe": {"id": id}, "analyze_music": {"id": id}, "check_authenticity": {"id": id},
 		"measure_spectrum": {"id": id}, "compare": {"id": id, "reference": d.Recording.ID}} {

@@ -255,7 +255,8 @@ func (s *server) comparison(ctx context.Context, a, b string) (*music.Comparison
 // drawing reads picture options from a query.
 func drawing(q url.Values, v analysis.View, rate int) (o picture.Options, err error) {
 	o = picture.Options{Kind: q.Get("kind"), T0: v.T0, T1: v.T1, NFFT: v.NFFT, Channel: v.Channel,
-		Relative: q.Get("relative") == "1" || q.Get("relative") == "true"}
+		Relative: q.Get("relative") == "1" || q.Get("relative") == "true",
+		Lines:    q.Get("lines") == "1" || q.Get("lines") == "true"}
 	if o.Kind == "" {
 		o.Kind = "spectrogram"
 	}
@@ -268,6 +269,12 @@ func drawing(q url.Values, v analysis.View, rate int) (o picture.Options, err er
 	lo, hi := -100.0, -10.0
 	if o.Relative {
 		lo, hi = 0, 40
+	}
+	if o.Lines {
+		if o.Relative {
+			return o, bad("choose relative or lines, not both")
+		}
+		lo, hi = 0, 15
 	}
 	if o.Floor, err = number(q, "floor", lo); err != nil {
 		return
@@ -301,8 +308,10 @@ func (s *server) image(w http.ResponseWriter, r *http.Request) error {
 }
 
 // readReport returns the stored report.
-func (s *server) readReport(id string) (*analysis.Report, error) {
-	b, err := s.store.report(id)
+func (s *server) readReport(id string) (*analysis.Report, error) { return s.store.readReport(id) }
+
+func (s *Store) readReport(id string) (*analysis.Report, error) {
+	b, err := s.report(id)
 	if err != nil {
 		return nil, err
 	}

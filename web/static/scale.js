@@ -102,6 +102,45 @@ export function lut(map, floor, ceil, relative = false) {
   })
 }
 
+const AROUND = 20 // bins to either side
+
+/**
+ * Levels above the median of the neighbouring frequencies at the same moment,
+ * quantised as levels relative to noise: wind and steps disappear, narrow lines
+ * stay. They are averaged over half columns to either side. Mirrors Lines in
+ * internal/analysis/spectrogram.go.
+ */
+export function lines({ data, cols, bins }, half) {
+  const flat = new Int16Array(data.length), out = new Uint8Array(data.length)
+  for (let c = 0; c < cols; c++) {
+    const at = c * bins, count = new Uint16Array(257)
+    let n = 0, mid = 0, below = 0
+    const add = (v, d) => { count[v] += d; n += d; if (v < mid) below += d }
+    for (let k = 0; k < Math.min(AROUND, bins); k++) add(data[at + k], 1)
+    for (let k = 0; k < bins; k++) {
+      if (k + AROUND < bins) add(data[at + k + AROUND], 1)
+      if (k > AROUND) add(data[at + k - AROUND - 1], -1)
+      const r = n >> 1
+      while (below > r) below -= count[--mid]
+      while (below + count[mid] <= r) below += count[mid++]
+      flat[at + k] = data[at + k] - mid
+    }
+  }
+  const sum = new Int32Array(bins)
+  let n = 0
+  const move = (c, d) => { n += d; for (let k = 0, at = c * bins; k < bins; k++, at++) sum[k] += d * flat[at] }
+  for (let c = 0; c < Math.min(half, cols); c++) move(c, 1)
+  for (let c = 0; c < cols; c++) {
+    if (c + half < cols) move(c + half, 1)
+    if (c > half) move(c - half - 1, -1)
+    for (let k = 0, at = c * bins; k < bins; k++, at++) out[at] = Math.min(255, Math.max(0, Math.round(sum[k] / n) + ZERO))
+  }
+  return out
+}
+
+/** Level per bin to give raster with the result of lines. */
+export const linesBase = (bins, frames) => new Float32Array(bins).fill(ZERO / 1.7 - 140 - peakBias(frames))
+
 /**
  * Rasterises a column-major matrix into pixels of width m.cols and height h.
  * Several bins in one pixel yield their peak; a bin wider than a pixel is
