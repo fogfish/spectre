@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spectre</title>
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <strong class="logo">Spectre</strong>
+  <button id="open">Open file…</button>
+  <input id="file" type="file" accept="audio/*,video/*,.flac,.opus,.mka,.aiff,.wv" multiple hidden>
+  <form id="yt">
+    <input id="yturl" type="text" placeholder="YouTube link" aria-label="YouTube link" autocomplete="off" spellcheck="false">
+    <button>Load</button>
+  </form>
+  <select id="tracks" aria-label="Recordings"></select>
+  <button id="delete" title="Delete this recording from the library">Delete</button>
+  <span id="meta" class="dim"></span>
+  <span class="grow"></span>
+  <button id="help" aria-label="Keyboard and mouse help">?</button>
+</header>
+
+<div id="toolbar" role="toolbar" aria-label="Playback and display">
+  <button id="play" class="primary" title="Play / pause (Space)">Play</button>
+  <button id="loop" aria-pressed="false" title="Loop the selection or the recording (L)">Loop</button>
+  <button id="follow" aria-pressed="true" title="Keep the playhead in view">Follow</button>
+  <output id="clock">0:00</output>
+  <label>Speed <select id="speed"><option>0.25<option>0.5<option>0.75<option selected>1<option>1.5<option>2</select></label>
+  <label>Volume <input id="volume" type="range" min="0" max="1" step="0.01" value="1"></label>
+  <i></i>
+  <span class="group">Time
+    <button id="tout" aria-label="Zoom out in time" title="Zoom out (−)">−</button><button id="tin" aria-label="Zoom in in time" title="Zoom in (+)">+</button></span>
+  <span class="group">Frequency
+    <button id="fout" aria-label="Zoom out in frequency" title="Zoom out (Alt+wheel)">−</button><button id="fin" aria-label="Zoom in in frequency" title="Zoom in (Alt+wheel)">+</button></span>
+  <button id="fit" title="Show everything (0)">Fit</button>
+  <button id="back" title="Previous view (Backspace)">Back</button>
+  <i></i>
+  <label title="Long windows resolve frequency, short windows resolve time">FFT <select id="nfft"><option>256<option>512<option>1024<option selected>2048<option>4096<option>8192<option>16384</select></label>
+  <label>Window <select id="window"><option value="hann">Hann<option value="hamming">Hamming<option value="blackman-harris">Blackman-Harris<option value="rect">Rectangular</select></label>
+  <label>Channel <select id="ch"><option value="mix">Mix<option value="l">Left<option value="r">Right<option value="side">Side (L−R)</select></label>
+  <label>Scale <select id="scale"><option value="log">Log<option value="mel">Mel<option value="linear">Linear</select></label>
+  <label>Colors <select id="map"></select></label>
+  <span class="group">Level
+    <input id="floor" type="number" min="-140" max="-10" step="5" aria-label="Lowest level, dBFS">
+    <canvas id="legend" width="90" height="10"></canvas>
+    <input id="ceil" type="number" min="-100" max="10" step="5" aria-label="Highest level, dBFS"> dB</span>
+  <i></i>
+  <button id="png" title="Save the current view as an image">Save PNG</button>
+</div>
+
+<main>
+  <section id="stage" aria-label="Spectrogram">
+    <div class="row overview"><span class="axis">Overview</span><canvas id="overview"></canvas></div>
+    <div class="row ruler"><span class="axis"></span><canvas id="ruler"></canvas></div>
+    <div class="row wave"><canvas id="waveaxis" class="axis"></canvas><canvas id="wave"></canvas></div>
+    <div class="row spec"><canvas id="faxis" class="axis"></canvas>
+      <div class="stack"><canvas id="spec"></canvas><canvas id="over" tabindex="0" aria-label="Spectrogram, use arrow keys to move the playhead"></canvas><div id="tip" hidden></div></div></div>
+    <div class="row lanes"><canvas id="laneaxis" class="axis"></canvas><canvas id="lanes" title="Level of each band over time; click to mute"></canvas></div>
+    <div id="status"><span id="readout" class="dim">Move the pointer over the spectrogram to read values</span></div>
+    <div id="selection" hidden>
+      <span id="selinfo"></span><span class="grow"></span>
+      <button id="selplay">Play</button><button id="selzoom" title="Z">Zoom</button><button id="selmute">Mute band</button><button id="selsolo">Solo band</button><button id="selmark" title="M">Mark</button><button id="selclear" title="Esc">Clear</button>
+    </div>
+    <div id="empty"><h1>Drop an audio file here</h1><p>or open one with the button above, or paste a YouTube link.</p><p id="health" class="dim"></p></div>
+    <div id="busy" hidden><p id="busytext"></p><progress id="busybar" max="1"></progress></div>
+  </section>
+
+  <aside>
+    <nav role="tablist">
+      <button role="tab" data-tab="findings" aria-selected="true">Findings</button>
+      <button role="tab" data-tab="bands" aria-selected="false">Bands</button>
+      <button role="tab" data-tab="markers" aria-selected="false">Markers</button>
+      <button role="tab" data-tab="info" aria-selected="false">Info</button>
+    </nav>
+    <div class="tab" id="tab-findings">
+      <div class="bar">
+        <label title="Higher finds more, with more false alarms">Sensitivity <input id="sens" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+        <button id="rescan">Scan again</button>
+      </div>
+      <div class="bar" id="kinds"></div>
+      <div class="bar"><label>Sort <select id="sort"><option value="severity">Severity<option value="t0">Time</select></label>
+        <label><input id="showboxes" type="checkbox" checked> Highlight</label><span class="grow"></span><button id="csv">Save CSV</button></div>
+      <ul id="findings"></ul>
+    </div>
+    <div class="tab" id="tab-bands" hidden>
+      <div class="bar"><label>Split <select id="layout"><option value="named">Named bands<option value="octave">Octaves<option value="third">Third octaves</select></label>
+        <span class="grow"></span><button id="allon">All on</button></div>
+      <ul id="bandlist"></ul>
+      <div class="bar"><button id="export">Export filtered WAV</button></div>
+      <p class="dim">M mutes a band, S plays only that band. Select an area of the spectrogram to mute or solo any other range. The export covers the selected time, or the whole recording.</p>
+    </div>
+    <div class="tab" id="tab-markers" hidden>
+      <div class="bar"><button id="addmark">Add at playhead or selection</button></div>
+      <ul id="marklist"></ul>
+    </div>
+    <div class="tab" id="tab-info" hidden><dl id="info"></dl></div>
+    <div id="spectrumbox"><div class="bar"><span id="spectitle"></span></div><canvas id="spectrum"></canvas></div>
+  </aside>
+</main>
+<div id="toast" role="status" hidden></div>
+
+<dialog id="helpbox">
+  <h2>Mouse</h2>
+  <table>
+    <tr><td>Wheel, pinch<td>Zoom time at the pointer
+    <tr><td>Shift+wheel, horizontal scroll<td>Move in time
+    <tr><td>Alt+wheel, wheel on the frequency axis<td>Zoom frequency
+    <tr><td>Drag on spectrogram<td>Select time and frequency
+    <tr><td>Drag on waveform or ruler<td>Select time
+    <tr><td>Shift+drag, drag the frequency axis<td>Move the view
+    <tr><td>Click<td>Move the playhead, pick a finding
+    <tr><td>Double click on frequency axis<td>Show all frequencies
+  </table>
+  <h2>Keyboard</h2>
+  <table>
+    <tr><td>Space<td>Play or pause
+    <tr><td>← →<td>Step the playhead, Shift for larger steps
+    <tr><td>+ − 0<td>Zoom in, zoom out, fit
+    <tr><td>Z, Backspace<td>Zoom to selection, previous view
+    <tr><td>N P<td>Next, previous finding
+    <tr><td>L M Esc<td>Loop, add marker, clear selection
+  </table>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+</body>
+</html>

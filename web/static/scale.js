@@ -1,0 +1,119 @@
+// Frequency scales, axis ticks, color maps and formatting.
+
+const SCALES = {
+  log: [f => Math.log2(Math.max(f, 10)), x => 2 ** x],
+  mel: [f => 2595 * Math.log10(1 + f / 700), x => 700 * (10 ** (x / 2595) - 1)],
+  linear: [f => f, x => x],
+}
+
+/** Maps frequency to 0 (bottom) .. 1 (top) of the view, and back. */
+export function freqScale(kind, f0, f1) {
+  const [to, from] = SCALES[kind]
+  const a = to(f0), b = to(f1)
+  return { pos: f => (to(f) - a) / (b - a), freq: p => from(a + p * (b - a)) }
+}
+
+export const minFreq = kind => (kind === 'log' ? 20 : 0)
+
+function step(span, count) {
+  const raw = span / count, m = 10 ** Math.floor(Math.log10(raw))
+  return m * [1, 2, 5, 10].find(k => k * m >= raw)
+}
+
+export function linearTicks(lo, hi, count) {
+  const s = step(hi - lo, count), out = []
+  for (let i = Math.ceil(lo / s - 1e-9); i * s <= hi + s * 1e-9; i++) out.push(+(i * s).toPrecision(12))
+  return out
+}
+
+export function timeTicks(lo, hi, count) {
+  const raw = (hi - lo) / count
+  if (raw <= 1) return linearTicks(lo, hi, count)
+  const s = [2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].find(v => v >= raw) ?? 7200
+  const out = []
+  for (let t = Math.ceil(lo / s) * s; t <= hi; t += s) out.push(t)
+  return out
+}
+
+/** Ticks for a frequency axis; crowded labels are dropped by the painter. */
+export function freqTicks(kind, lo, hi, count) {
+  if (kind === 'linear' || hi / Math.max(lo, 1) < 3) return linearTicks(lo, hi, count)
+  const out = []
+  for (let d = 10; d <= hi; d *= 10) for (const k of [1, 2, 5]) if (k * d >= lo && k * d <= hi) out.push(k * d)
+  return out
+}
+
+export function fmtTime(t, span = 1) {
+  const digits = span < 0.05 ? 4 : span < 2 ? 3 : span < 20 ? 2 : span < 60 ? 1 : 0
+  const u = 10 ** digits
+  let v = Math.round(Math.max(0, t) * u) / u
+  const h = Math.floor(v / 3600), m = Math.floor(v / 60) % 60
+  v = (v % 60).toFixed(digits).padStart(digits ? digits + 3 : 2, '0')
+  return h ? `${h}:${String(m).padStart(2, '0')}:${v}` : `${m}:${v}`
+}
+
+export function fmtHz(f) {
+  if (f >= 1000) return `${+(f / 1000).toPrecision(f >= 10000 ? 4 : 3)} kHz`
+  return `${+f.toPrecision(3)} Hz`
+}
+
+const NOTES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B']
+export function note(f) {
+  if (f < 16 || f > 13000) return ''
+  const m = 69 + 12 * Math.log2(f / 440), n = Math.round(m), c = Math.round((m - n) * 100)
+  return `${NOTES[n % 12]}${Math.floor(n / 12) - 1}${c ? (c > 0 ? ` +${c}` : ` −${-c}`) : ''}`
+}
+
+const MAPS = {
+  magma: ['000004', '180f3d', '440f76', '721f81', '9e2f7f', 'cd4071', 'f1605d', 'fd9668', 'feca8d', 'fcfdbf'],
+  viridis: ['440154', '482878', '3e4989', '31688e', '26828e', '1f9e89', '35b779', '6ece58', 'b5de2b', 'fde725'],
+  blue: ['0b0b0b', '0e3d7e', '1757ac', '257de0', '519ced', '84b9f3', 'cce3fd', 'ffffff'],
+  gray: ['000000', 'ffffff'],
+  'gray inverted': ['ffffff', '000000'],
+}
+export const COLORMAPS = Object.keys(MAPS)
+
+/** Color [r,g,b] at x in 0..1. */
+export function color(map, x) {
+  const c = MAPS[map], p = Math.min(1, Math.max(0, x)) * (c.length - 1), i = Math.min(c.length - 2, Math.floor(p))
+  return [0, 2, 4].map(k => {
+    const a = parseInt(c[i].slice(k, k + 2), 16), b = parseInt(c[i + 1].slice(k, k + 2), 16)
+    return Math.round(a + (b - a) * (p - i))
+  })
+}
+
+// Level quantisation used by the server, see internal/analysis/spectrogram.go
+export const toDB = q => q / 1.7 - 140
+
+/** Lookup table: quantised level -> little endian RGBA pixel. */
+export function lut(map, floor, ceil) {
+  return Uint32Array.from({ length: 256 }, (_, q) => {
+    const [r, g, b] = color(map, (toDB(q) - floor) / (ceil - floor))
+    return (255 << 24 | b << 16 | g << 8 | r) >>> 0
+  })
+}
+
+/**
+ * Rasterises a column-major matrix into pixels of width m.cols and height h.
+ * Several bins in one pixel yield their peak; a bin wider than a pixel is
+ * interpolated.
+ */
+export function raster(m, scale, h, table, out) {
+  const { data, cols, bins, hz } = m
+  const last = bins - 1
+  for (let y = 0; y < h; y++) {
+    const hi = scale.freq(1 - y / h) / hz, lo = scale.freq(1 - (y + 1) / h) / hz
+    let p = y * cols
+    if (hi - lo <= 1.5) {
+      const c = Math.min(last, Math.max(0, (hi + lo) / 2)), i = Math.min(last - 1, Math.floor(c)), k = c - i
+      for (let x = 0, at = i; x < cols; x++, at += bins) out[p++] = table[data[at] + (data[at + 1] - data[at]) * k + 0.5 | 0]
+    } else {
+      const a = Math.min(last, Math.max(0, Math.ceil(lo))), b = Math.min(last, Math.max(a, Math.floor(hi)))
+      for (let x = 0, at = 0; x < cols; x++, at += bins) {
+        let v = 0
+        for (let i = at + a; i <= at + b; i++) if (data[i] > v) v = data[i]
+        out[p++] = table[v]
+      }
+    }
+  }
+}
