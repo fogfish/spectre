@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image/png"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -333,16 +335,20 @@ func (s *server) examine(ctx context.Context, id, signal string) (*forensic.Repo
 	return forensic.Examine(ctx, p, codec)
 }
 
-// extract returns only the sound inside of a region as a WAV file that starts
-// at the beginning of the region.
+// extract returns only the sound inside of a region as a WAV or MP3 file
+// that starts at the beginning of the region.
 func (s *server) extract(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		restore.Edit
 		Signal string
 		Bits   int
+		Format string
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
+	}
+	if req.Format != "" && req.Format != "wav" && req.Format != "mp3" {
+		return bad("format must be wav or mp3")
 	}
 	if req.Bits == 0 {
 		req.Bits = 16
@@ -358,6 +364,11 @@ func (s *server) extract(w http.ResponseWriter, r *http.Request) error {
 	x, err := restore.Extract(r.Context(), p, req.Edit)
 	if err != nil {
 		return bad("%v", err)
+	}
+	if req.Format == "mp3" {
+		return sendMP3(w, r, p.Rate, p.Channels, func() {}, func(out io.Writer) error {
+			return binary.Write(out, binary.LittleEndian, x)
+		})
 	}
 	out := media.WAVHeader(p.Rate, p.Channels, req.Bits, int64(len(x)/p.Channels))
 	out = slices.Grow(out, len(x)*req.Bits/8)

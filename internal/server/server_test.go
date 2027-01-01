@@ -9,7 +9,9 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -88,6 +90,31 @@ func level(wav []byte, f float64) float64 {
 	return 20 * math.Log10(2*math.Hypot(re, im)/float64(n)+1e-12)
 }
 
+// fromMP3 checks codec, bit rate and duration, and decodes to 24 bit WAV.
+func fromMP3(t *testing.T, b []byte, seconds float64) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "a.mp3"), filepath.Join(dir, "a.raw")
+	if err := os.WriteFile(in, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src, err := media.Probe(context.Background(), in)
+	if err != nil || src.Codec != "mp3" || src.BitRate != 320000 {
+		t.Fatalf("%+v %v", src, err)
+	}
+	if msg, err := exec.Command("ffmpeg", "-v", "error", "-i", in, "-ac", "2", "-ar", "44100", "-f", "s24le", out).CombinedOutput(); err != nil {
+		t.Fatalf("%s", msg)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := float64(len(raw)) / 6 / 44100; math.Abs(d-seconds) > 0.001 {
+		t.Errorf("MP3 lasts %f s, not %f", d, seconds)
+	}
+	return append(media.WAVHeader(44100, 2, 24, int64(len(raw)/6)), raw...)
+}
+
 func TestLifecycle(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg is not installed")
@@ -125,6 +152,26 @@ func TestLifecycle(t *testing.T) {
 		t.Errorf("stop band leaks %f -> %f", a, b)
 	}
 	call(t, "GET", u+"/export.wav?pass=5-1", nil, 400)
+
+	// MP3 of the whole recording, of a filtered range and of an area
+	low := func(b []byte, seconds float64) {
+		t.Helper()
+		wav := fromMP3(t, b, seconds)
+		if a, b := level(full, 500), level(wav, 500); math.Abs(a-b) > 0.5 {
+			t.Errorf("MP3 changed the level %f -> %f", a, b)
+		}
+		if a, b := level(full, 5000), level(wav, 5000); a-b < 50 {
+			t.Errorf("MP3 leaks %f -> %f", a, b)
+		}
+	}
+	whole := fromMP3(t, call(t, "GET", u+"/export.mp3", nil, 200), 3)
+	if a, b := level(full, 5000), level(whole, 5000); math.Abs(a-b) > 0.5 {
+		t.Errorf("MP3 changed the level %f -> %f", a, b)
+	}
+	low(call(t, "GET", u+"/export.mp3?t0=1&t1=2&pass=0-2000", nil, 200), 1)
+	low(call(t, "POST", u+"/extract", strings.NewReader(`{"t0":1,"t1":2,"f0":100,"f1":2000,"format":"mp3"}`), 200), 1)
+	call(t, "GET", u+"/export.mp3?pass=5-1", nil, 400)
+	call(t, "POST", u+"/extract", strings.NewReader(`{"t0":1,"t1":2,"f0":100,"f1":2000,"format":"ogg"}`), 400)
 
 	call(t, "PUT", u+"/markers", strings.NewReader(`[{"t0":1,"t1":2,"label":"x"}]`), 200)
 	call(t, "POST", u+"/analyze", strings.NewReader(`{"sensitivity":0.9}`), 202)

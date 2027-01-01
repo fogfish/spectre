@@ -820,9 +820,10 @@ const toggle = guard(async () => {
 })
 
 /** The sound of the selected area only, starting at its beginning. */
-async function extract(bits) {
+async function extract(as) {
   const { t0, t1, f0, f1, lasso } = sel
-  const body = JSON.stringify(lasso ? { lasso, signal, bits } : { t0, t1, f0: f0 ?? 0, f1: f1 ?? nyq(), signal, bits })
+  const kind = as === 'mp3' ? { format: 'mp3' } : { bits: +as }
+  const body = JSON.stringify({ ...(lasso ? { lasso } : { t0, t1, f0: f0 ?? 0, f1: f1 ?? nyq() }), signal, ...kind })
   return (await api('POST', `tracks/${track.id}/extract`, body)).blob()
 }
 
@@ -1184,10 +1185,12 @@ function downloadBlob(name, blob) {
   setTimeout(() => URL.revokeObjectURL(u), 10000)
 }
 
-function exportWAV() {
+function exportAudio() {
   const r = sel ?? { t0: 0, t1: track.duration }, pass = audible()
   const p = isFull(pass, nyq()) ? '' : `&pass=${pass.map(([a, b]) => `${a}-${b}`).join()}`
-  download('', `api/tracks/${track.id}/export.wav?t0=${r.t0}&t1=${r.t1}&signal=${signal}&bits=${$('bits').value}${p}`)
+  const as = $('format').value, mp3 = as === 'mp3'
+  if (mp3) toast('Encoding MP3, the download starts when it is ready')
+  download('', `api/tracks/${track.id}/export.${mp3 ? 'mp3' : 'wav'}?t0=${r.t0}&t1=${r.t1}&signal=${signal}${mp3 ? '' : `&bits=${as}`}${p}`)
 }
 
 function exportCSV() {
@@ -1271,7 +1274,11 @@ on('process', 'click', process)
 on('selfind', 'click', findSimilar)
 on('authentic', 'click', checkAuthenticity)
 on('lasso', 'click', () => press('lasso'))
-on('selsave', 'click', guard(async () => downloadBlob(`${track.name} ${sel.t0.toFixed(2)}-${sel.t1.toFixed(2)} s.wav`, await extract(+$('bits').value))))
+on('selsave', 'click', guard(async () => {
+  const as = $('format').value
+  const name = `${track.name} ${sel.t0.toFixed(2)}-${sel.t1.toFixed(2)} s.${as === 'mp3' ? 'mp3' : 'wav'}`
+  downloadBlob(name, await extract(as))
+}))
 on('tune', 'click', analyseMusic)
 on('compare', 'click', compareTracks)
 
@@ -1304,7 +1311,7 @@ on('volume', 'input', e => player.setVolume(e.target.value ** 2))
 on('tin', 'click', () => zoomTime(0.5)); on('tout', 'click', () => zoomTime(2))
 on('fin', 'click', () => moveFreq(0.7)); on('fout', 'click', () => moveFreq(1 / 0.7))
 on('fit', 'click', fit); on('back', 'click', back)
-on('png', 'click', exportPNG); on('csv', 'click', exportCSV); on('export', 'click', exportWAV)
+on('png', 'click', exportPNG); on('csv', 'click', exportCSV); on('export', 'click', exportAudio)
 on('help', 'click', () => $('helpbox').showModal())
 
 const zoomSelection = () => sel && setView({ t0: sel.t0, t1: sel.t1, f0: sel.f0 ?? view.f0, f1: sel.f1 ?? view.f1 }, true)

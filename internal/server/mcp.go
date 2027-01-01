@@ -337,6 +337,7 @@ func (s *server) mcpDescribe(ctx context.Context, a args) (any, error) {
 	slices.SortStableFunc(top, func(a, b analysis.Finding) int { return cmp.Compare(b.Severity, a.Severity) })
 	out["stats"], out["sensitivity"], out["findingCount"], out["findings"] = rep.Stats, rep.Sensitivity, count, top[:min(most, len(top))]
 	out["download"] = "/api/tracks/" + t.ID + "/export.wav"
+	out["downloadMP3"] = "/api/tracks/" + t.ID + "/export.mp3"
 	return out, nil
 }
 

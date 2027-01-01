@@ -11,7 +11,7 @@ Spectrogram analysis, sound extraction and restoration of audio files and YouTub
 - **Music**: tempo, keys and their changes, chords, notes of a single voice, sections with loudness, key and tempo, comparison with a reference
 - **Agents**: the same library and tools over MCP
 - **Navigation**: zoom in time and frequency, overview, view history, loops, playback speed, markers, measurements of a selection
-- **Export**: filtered WAV (24 bit or 32 bit float), PNG of the view, CSV of findings
+- **Export**: filtered WAV (24 bit or 32 bit float) or MP3 (320 kbit/s), PNG of the view, CSV of findings
 
 ## Start
 
@@ -37,7 +37,7 @@ The **Info** tab lists every step with its outcome, and SHA-256 digests of the s
 
 **Reduce reverb** is made for speech. It also weakens sustained notes, so avoid it for music.
 
-To hear a sound alone, select it with a box or press **Lasso** (A) and draw around it, then press **Play area** (S). **Save** stores the same sound as WAV.
+To hear a sound alone, select it with a box or press **Lasso** (A) and draw around it, then press **Play area** (S). **Save** stores the same sound, as WAV or MP3: choose the format next to **Export audio** in the **Bands** tab.
 
 **Check for edits** in the **Findings** tab looks for cuts, copies and earlier lossy coding. Read its notes: they say what could not be checked. Finding nothing does not prove that a recording is genuine.
 

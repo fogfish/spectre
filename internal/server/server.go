@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -80,6 +81,7 @@ func New(store *Store, static fs.FS, remote bool) http.Handler {
 	handle("GET /api/tracks/{id}/report", s.report)
 	handle("GET /api/tracks/{id}/audio.wav", s.audio)
 	handle("GET /api/tracks/{id}/export.wav", s.export)
+	handle("GET /api/tracks/{id}/export.mp3", s.export)
 	handle("GET /api/tracks/{id}/spectrogram", s.spectrogram)
 	handle("GET /api/tracks/{id}/waveform", s.waveform)
 	handle("POST /api/tracks/{id}/process", s.process)
@@ -385,8 +387,8 @@ func passBands(q url.Values) ([]dsp.Range, bool, error) {
 	return out, true, nil
 }
 
-// export streams the selected time range, optionally band filtered, as a WAV
-// of 24 bit, or 32 bit float that keeps levels above full scale.
+// export sends the selected time range, optionally band filtered, as MP3 or as
+// a WAV of 24 bit, or 32 bit float that keeps levels above full scale.
 func (s *server) export(w http.ResponseWriter, r *http.Request) error {
 	t, err := s.store.Get(r.PathValue("id"))
 	if err != nil {
@@ -418,12 +420,49 @@ func (s *server) export(w http.ResponseWriter, r *http.Request) error {
 	if t.Origin != "file" {
 		name = t.Name
 	}
+	attach := func(ext string) {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + " (spectre)" + ext}))
+	}
+	if strings.HasSuffix(r.URL.Path, ".mp3") {
+		return sendMP3(w, r, p.Rate, p.Channels, func() { attach(".mp3") }, func(out io.Writer) error {
+			return writeSamples(r.Context(), out, p, from, to, pass, filtered, 32)
+		})
+	}
+	attach(".wav")
 	w.Header().Set("Content-Type", "audio/wav")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + " (spectre).wav"}))
-	return writeWAV(w, r, p, from, to, pass, filtered, bits)
+	w.Header().Set("Content-Length", strconv.FormatInt(44+(to-from)*int64(bits/8*p.Channels), 10))
+	if _, err := w.Write(media.WAVHeader(p.Rate, p.Channels, bits, to-from)); err != nil {
+		return err
+	}
+	return writeSamples(r.Context(), w, p, from, to, pass, filtered, bits)
 }
 
-func writeWAV(w http.ResponseWriter, r *http.Request, p *media.PCM, from, to int64, pass []dsp.Range, filtered bool, bits int) error {
+// sendMP3 encodes the float samples written by feed. Nothing is sent, and head
+// is not called, before the encoding succeeds.
+func sendMP3(w http.ResponseWriter, r *http.Request, rate, channels int, head func(), feed func(io.Writer) error) error {
+	f, err := os.CreateTemp("", "spectre-*.mp3")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if err := media.EncodeMP3(r.Context(), rate, channels, f.Name(), feed); err != nil {
+		return err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	head()
+	w.Header().Set("Content-Type", "audio/mpeg")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+	_, err = io.Copy(w, f)
+	return err
+}
+
+// writeSamples writes the frames [from, to), optionally band filtered.
+func writeSamples(ctx context.Context, w io.Writer, p *media.PCM, from, to int64, pass []dsp.Range, filtered bool, bits int) error {
 	h := []float64{1}
 	if filtered {
 		h = dsp.BandFilter(pass, p.Rate, dsp.Taps(p.Rate))
@@ -437,12 +476,8 @@ func writeWAV(w http.ResponseWriter, r *http.Request, p *media.PCM, from, to int
 	z := make([]complex128, conv.Block)
 	out := make([]byte, 0, len(raw)*bits/8)
 	left := to - from
-	w.Header().Set("Content-Length", strconv.FormatInt(44+left*int64(bits/8*p.Channels), 10))
-	if _, err := w.Write(media.WAVHeader(p.Rate, p.Channels, bits, left)); err != nil {
-		return err
-	}
 	for left > 0 {
-		if err := r.Context().Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if err := rd.Interleaved(at, raw); err != nil {
