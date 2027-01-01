@@ -27,6 +27,7 @@ type track struct {
 	f     []float64 // fundamental, Hz
 	score []float64 // lines above the gaps between them, dB
 	lines []float64 // share of harmonics that stand out
+	low   []float64 // the same for harmonics below the notes of horns
 	level []float64 // 200 Hz to 4 kHz, dB
 }
 
@@ -46,8 +47,8 @@ func harmonicTrack(ctx context.Context, p *media.PCM) (*track, error) {
 	nc := len(cand)
 	top := min(n/2-1, int((combTop+combHigh)/hz))
 	tr := &track{dt: float64(hop) / float64(p.Rate), f: make([]float64, frames), score: make([]float64, frames),
-		lines: make([]float64, frames), level: make([]float64, frames)}
-	score, lines := make([]float32, frames*nc), make([]float32, frames*nc)
+		lines: make([]float64, frames), low: make([]float64, frames), level: make([]float64, frames)}
+	score, lines, low := make([]float32, frames*nc), make([]float32, frames*nc), make([]float32, frames*nc)
 
 	err := Parallel(ctx, frames, func() func(int) error {
 		sp, rd := dsp.NewSpectrum(n, "hann"), p.NewReader()
@@ -86,7 +87,7 @@ func harmonicTrack(ctx context.Context, p *media.PCM) (*track, error) {
 			}
 			for c, f := range cand {
 				m := max(5, min(combLines, int(combTop/f)))
-				on, off, hit := 0.0, 0.0, 0
+				on, off, hit, deep, under := 0.0, 0.0, 0, 0, 0
 				for h := 1; h <= m; h++ {
 					v := at(float64(h) * f)
 					on += v
@@ -94,9 +95,16 @@ func harmonicTrack(ctx context.Context, p *media.PCM) (*track, error) {
 					if v > 8 {
 						hit++
 					}
+					if float64(h)*f < hornLow {
+						under++
+						if v > 8 {
+							deep++
+						}
+					}
 				}
 				score[t*nc+c] = float32((on - off) / float64(m))
 				lines[t*nc+c] = float32(hit) / float32(m)
+				low[t*nc+c] = float32(deep) / float32(under)
 			}
 			return nil
 		}
@@ -126,7 +134,7 @@ func harmonicTrack(ctx context.Context, p *media.PCM) (*track, error) {
 		}
 	}
 	for t := frames - 1; t >= 0; t-- {
-		tr.f[t], tr.score[t], tr.lines[t] = cand[c], float64(score[t*nc+c]), float64(lines[t*nc+c])
+		tr.f[t], tr.score[t], tr.lines[t], tr.low[t] = cand[c], float64(score[t*nc+c]), float64(lines[t*nc+c]), float64(low[t*nc+c])
 		c += int(from[t*nc+c])
 	}
 	return tr, nil
@@ -142,8 +150,9 @@ const (
 	passLongest = 45.0  // seconds from the peak to either side
 )
 
-// vehicles finds engines, propellers and rotors by their harmonic series, and
-// vehicles passing by from noise that swells and fades smoothly.
+// vehicles finds engines, propellers and rotors by their harmonic series,
+// vehicles passing by from noise that swells and fades smoothly, aircraft by a
+// whine of falling pitch, and horns.
 func vehicles(ctx context.Context, p *media.PCM, k float64) ([]Finding, error) {
 	if p.Duration() < motorShort {
 		return nil, nil
@@ -162,20 +171,34 @@ func vehicles(ctx context.Context, p *media.PCM, k float64) ([]Finding, error) {
 			out = append(out, f)
 		}
 	}
+	engines := slices.Clone(out)
 	for _, f := range tr.passes(k) {
 		// The harmonic series is the better evidence for the same sound.
-		if !slices.ContainsFunc(out, func(m Finding) bool {
-			return min(f.T1, m.T1)-max(f.T0, m.T0) > 0.5*min(f.T1-f.T0, m.T1-m.T0)
-		}) {
+		if !slices.ContainsFunc(out, func(m Finding) bool { return sameTime(f, m) }) {
 			out = append(out, f)
 		}
 	}
 	out = slices.DeleteFunc(out, tr.musical)
+	peaks, dt, err := peaksOf(ctx, p, min(flyOver, hornOver*math.Sqrt(k)))
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range flyovers(peaks, dt, k) {
+		if !slices.ContainsFunc(engines, func(m Finding) bool { return sameTime(f, m) }) {
+			out = append(out, f)
+		}
+	}
+	out = append(out, horns(peaks, tr, dt, k)...)
 	for i := range out {
 		out[i].T1 = min(out[i].T1, p.Duration())
 		out[i].F1 = min(out[i].F1, float64(p.Rate)/2)
 	}
 	return out, nil
+}
+
+// sameTime tells that two findings share most of the shorter one.
+func sameTime(a, b Finding) bool {
+	return min(a.T1, b.T1)-max(a.T0, b.T0) > 0.5*min(a.T1-a.T0, b.T1-b.T0)
 }
 
 // motors finds passages with a strong harmonic series of a low fundamental

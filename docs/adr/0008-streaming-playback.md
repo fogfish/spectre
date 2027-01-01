@@ -1,6 +1,6 @@
 # 8. Playback streams WAV through a media element
 
-Status: accepted, 2026-12-31
+Status: accepted, 2026-12-31; the media element is replaced by [ADR 25](0025-playback-clock.md), the WAV with byte ranges remains
 
 ## Context
 

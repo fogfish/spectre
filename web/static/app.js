@@ -34,7 +34,7 @@ let view = { t0: 0, t1: 1, f0: 20, f1: 20000 }
 let history = []
 let sel = null // {t0, t1, f0, f1, lasso?}; f0 is null for a time-only selection
 let playSel = false // playback is confined to the selection
-let clip = null // url of the sound in the selected area while it is played
+let clip = null // the sound in the selected area while it is played
 let hover = null // {t, f} under the pointer
 let current = null // chosen finding
 let hidden = new Set() // finding kinds switched off
@@ -836,9 +836,8 @@ const playSelection = guard(async () => {
     let sound
     try { sound = await extract(16) } finally { $('selplay').disabled = false }
     if (sel !== want || track?.id !== id || signal !== heard) return // changed in the meantime
-    clip = URL.createObjectURL(sound)
-    player.load(clip, sel.t0)
-    player.audio.playbackRate = player.audio.defaultPlaybackRate = +$('speed').value
+    clip = sound
+    player.load(clip, track.rate, sel.t0)
   }
   playSel = true
   player.seek(sel.t0)
@@ -875,7 +874,7 @@ const playLabel = () => { $('play').textContent = player.playing ? 'Pause' : 'Pl
 const hoverDrag = () => document.querySelector('canvas:active') !== null
 
 for (const ev of ['play', 'pause', 'ended', 'seeked']) {
-  player.audio.addEventListener(ev, () => {
+  player.addEventListener(ev, () => {
     playLabel()
     if (!track) return
     $('clock').textContent = sc.fmtTime(player.position, 1)
@@ -888,7 +887,7 @@ for (const ev of ['play', 'pause', 'ended', 'seeked']) {
     else if (again) { player.seek(0); toggle() }
   })
 }
-player.audio.addEventListener('error', () => { if (track) toast('The browser can not play this recording') })
+player.addEventListener('error', () => { if (track) toast('The browser can not play this recording') })
 
 // ---------------------------------------------------------------- bands
 
@@ -1034,10 +1033,8 @@ function openTab(name) {
 // ---------------------------------------------------------------- versions and repair
 
 function loadAudio(at = 0) {
-  if (clip) URL.revokeObjectURL(clip)
   clip = null
-  player.load(`api/tracks/${track.id}/audio.wav${signal ? `?signal=${signal}` : ''}`)
-  player.audio.playbackRate = player.audio.defaultPlaybackRate = +$('speed').value
+  player.load(`api/tracks/${track.id}/audio.wav${signal ? `?signal=${signal}` : ''}`, track.rate)
   if (at) player.seek(at)
   playLabel() // a new source drops the pause event of the old one
 }
@@ -1306,7 +1303,7 @@ window.addEventListener('hashchange', () => refresh())
 on('play', 'click', toggle)
 on('loop', 'click', () => { press('loop'); if (sel) playSel = true })
 on('follow', 'click', () => press('follow'))
-on('speed', 'change', e => { player.audio.playbackRate = player.audio.defaultPlaybackRate = +e.target.value })
+on('speed', 'change', e => { player.speed = +e.target.value })
 on('volume', 'input', e => player.setVolume(e.target.value ** 2))
 on('tin', 'click', () => zoomTime(0.5)); on('tout', 'click', () => zoomTime(2))
 on('fin', 'click', () => moveFreq(0.7)); on('fout', 'click', () => moveFreq(1 / 0.7))

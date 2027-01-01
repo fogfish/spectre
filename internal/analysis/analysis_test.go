@@ -376,6 +376,62 @@ func TestSpeechIsNotVehicle(t *testing.T) {
 	}
 }
 
+// chord adds notes with five overtones each.
+func chord(x []float64, a, t0, t1 float64, notes ...float64) {
+	for _, f := range notes {
+		for h := 1.0; h <= 5; h++ {
+			sine(x, h*f, a/h, t0, t1)
+		}
+	}
+}
+
+func TestVehicleHorn(t *testing.T) {
+	t.Parallel()
+	x := noise(30)
+	for _, at := range []float64{10, 11, 12.5} {
+		chord(x, 0.03, at, at+0.4, 392, 494)
+	}
+	f := vehicle(t, x)
+	if len(f) != 1 || f[0].Title != "Vehicle horn, 3 beeps" || math.Abs(f[0].T0-10) > 0.2 || math.Abs(f[0].T1-12.9) > 0.2 {
+		t.Errorf("%+v", f)
+	}
+	// A tune of chords in the same range.
+	x = noise(30)
+	for i, n := range []float64{0, 2, 5, 7, 4, 9, 2, 5} {
+		f := 294 * math.Pow(2, n/12)
+		chord(x, 0.03, 5+2*float64(i), 6.5+2*float64(i), f, 1.26*f)
+	}
+	if f = vehicle(t, x); len(f) != 0 {
+		t.Errorf("music: %+v", f)
+	}
+	// A short cry has one note.
+	x = noise(20)
+	chord(x, 0.03, 10, 10.3, 450)
+	if f = vehicle(t, x); len(f) != 0 {
+		t.Errorf("cry: %+v", f)
+	}
+}
+
+func TestAircraftFlyingOver(t *testing.T) {
+	t.Parallel()
+	const v, near, at = 90.0, 900.0, 20.0 // m/s, m, s
+	x, steady := noise(40), noise(40)
+	phase := 0.0
+	for i := range x {
+		s := float64(i)/rate - at
+		phase += 2 * math.Pi * 1500 / (1 + v*v*s/math.Hypot(near, v*s)/soundSpeed) / rate
+		x[i] += 0.01 * math.Sin(phase)
+		steady[i] += 0.01 * math.Sin(2*math.Pi*1500*float64(i)/rate)
+	}
+	f := vehicle(t, x)
+	if len(f) != 1 || f[0].Title != "Possible aircraft flying over" || f[0].T0 > at || f[0].T1 < at {
+		t.Errorf("%+v", f)
+	}
+	if f = vehicle(t, steady); len(f) != 0 {
+		t.Errorf("steady: %+v", f)
+	}
+}
+
 func BenchmarkAnalyzeMinute(b *testing.B) {
 	p := pcm(b, 1, beat(60))
 	for b.Loop() {

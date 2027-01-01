@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bandLayout, design, isFull, passRanges, subtract, union } from '../static/filter.js'
 import { enclose, polygon, spans } from '../static/lasso.js'
+import { Stretch } from '../static/stretch.js'
+import { Timeline, Wav } from '../static/wav.js'
 import { color, fmtHz, fmtTime, freqScale, freqTicks, linearTicks, lut, note, peakBias, raster, timeTicks, toDB } from '../static/scale.js'
 
 const gain = (h, rate, f) => {
@@ -101,4 +103,52 @@ test('lasso', () => {
   assert.deepEqual([s.t0, s.t1, s.f0, s.f1], [0, 800, 0, 600])
   const long = polygon(Array.from({ length: 50000 }, (_, i) => ({ x: 400 + 300 * Math.cos(i), y: 300 * Math.sin(i) })), (x, y) => [x, y])
   assert.ok(long.length < 2000)
+})
+
+test('timeline tells what is heard', () => {
+  const l = new Timeline()
+  assert.equal(l.at(1), null)
+  l.add(10, 5, 1)
+  assert.equal(l.at(9), 5) // not heard yet
+  assert.equal(l.at(12), 7)
+  l.cut(13)
+  assert.equal(l.at(12.5), 7.5) // the old sound is still on its way to the ear
+  assert.equal(l.at(13), null)
+  l.add(14, 50, 0.5)
+  assert.equal(l.at(12), 7)
+  assert.equal(l.at(13.5), 50)
+  assert.equal(l.at(16), 51)
+})
+
+test('wav is read by ranges', async () => {
+  const b = new DataView(new ArrayBuffer(44 + 4 * 4))
+  b.setUint16(22, 2, true)
+  b.setUint32(24, 44100, true)
+  for (let i = 0; i < 8; i++) b.setInt16(44 + 2 * i, i * 4096, true)
+  const w = new Wav(new Blob([b.buffer]))
+  await w.open()
+  assert.deepEqual([w.rate, w.channels, w.frames], [44100, 2, 4])
+  assert.deepEqual((await w.read(-1, 2)).map(c => [...c]), [[0, 0, 0.25], [0, 0.125, 0.375]])
+  assert.deepEqual((await w.read(3, 5)).map(c => [...c]), [[0.75, 0], [0.875, 0]])
+  assert.deepEqual((await w.read(9, 10)).map(c => [...c]), [[0], [0]])
+})
+
+test('stretch keeps the pitch and the place of sounds', () => {
+  const rate = 44100
+  for (const speed of [0.25, 0.5, 0.75, 1.5, 2]) {
+    // A tone that begins at 1 s, processed in blocks.
+    const s = new Stretch(rate, speed, 0), out = []
+    while (s.k * s.hop * speed < 1.6 * rate) {
+      const [a, b] = s.range(7)
+      const x = Float32Array.from({ length: b - a }, (_, i) => (a + i < rate ? 0 : Math.sin(2 * Math.PI * 440 * (a + i) / rate)))
+      out.push(...s.process([x], a, 7)[0])
+    }
+    const onset = out.findIndex(v => Math.abs(v) > 0.5) / rate * speed
+    assert.ok(Math.abs(onset - 1) < 0.03, `onset at ${onset} with speed ${speed}`)
+    const from = Math.round(1.1 / speed * rate), to = Math.round(1.5 / speed * rate)
+    let crossings = 0
+    for (let i = from; i < to; i++) if (out[i - 1] < 0 && out[i] >= 0) crossings++
+    assert.ok(Math.abs(crossings / ((to - from) / rate) - 440) < 8, `pitch with speed ${speed}`)
+    for (let i = from; i < to; i++) assert.ok(Math.abs(out[i] - out[i - 1]) < 0.08, 'no clicks')
+  }
 })

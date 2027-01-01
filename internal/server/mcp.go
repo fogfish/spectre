@@ -125,7 +125,7 @@ func (s *server) tools() []tool {
 		{"describe", "Status, format, loudness, findings (clicks, clipping, hum, vehicles, unusual sounds and other) and processing history of a recording. Lists the 40 most severe findings; list_findings gives the others.",
 			schema([]string{"id"}, id), read, s.mcpDescribe},
 		{"list_findings", "Features found by the latest scan, each with a time and frequency box, severity 0..1 and the measured evidence. Filters combine; a finding matches a range if it overlaps it. " +
-			"Kinds: clipping, click, dropout (digital silence inside sound), silence, hum (mains), tone (steady line), bandlimit (nothing above a frequency), vehicle (engine, propeller, rotor, or passing by), " +
+			"Kinds: clipping, click, dropout (digital silence inside sound), silence, hum (mains), tone (steady line), bandlimit (nothing above a frequency), vehicle (engine, propeller, rotor, horn, aircraft flying over, or passing by), " +
 			"event (unusual sound), burst (unusual broadband sound), phase (channels out of phase), balance (channel imbalance), dc (offset).",
 			schema([]string{"id"}, id, span, freq, object{
 				"kinds":       object{"type": "array", "items": object{"type": "string", "enum": analysis.Kinds}, "description": "Default: all"},

@@ -4,7 +4,7 @@ Spectrogram analysis, sound extraction and restoration of audio files and YouTub
 
 - **Spectrogram** with FFT size, window, channel, frequency scale, color map and level range; waveform, spectrum slice and level of each band over time
 - **Bands**: split into named bands, octaves or third octaves; mute or solo any of them, or any range you select, while listening
-- **Findings**: clipping, clicks, dropouts, silence, mains hum, steady tones, vehicles (engines, propellers, rotors, passing by), unusual sounds, band limits and stereo faults are detected and highlighted
+- **Findings**: clipping, clicks, dropouts, silence, mains hum, steady tones, vehicles (engines, propellers, rotors, horns, aircraft flying over, passing by), unusual sounds, band limits and stereo faults are detected and highlighted
 - **Extraction**: view levels above noise, find similar sounds, amplify, isolate or play only a box or lasso of time and frequency, learn and reduce noise
 - **Restoration**: repair clicks, clipping and dropouts, remove hum, reduce reverberation, heal disturbances; listen to the result, the original or only what was removed
 - **Authenticity**: traces of cuts, copied passages and earlier MP3, AAC or Vorbis coding
@@ -64,7 +64,7 @@ An agent can read any audio file that you can read. It can not delete recordings
 
 - Long FFT windows separate close frequencies, short ones separate close moments. Use 8192 for hum, 512 for clicks.
 - Findings are hints. Raise the sensitivity to find more, and check them by ear.
-- A **vehicle** finding does not name the type, and other motors sound alike. Press **Scan again** to look for vehicles in recordings imported earlier.
+- A **vehicle** finding is a hint: other motors, alarms and chords of music can sound alike. Press **Scan again** to look for vehicles in recordings imported earlier.
 - Decoded audio takes about 1.4 GB per hour of stereo, and every version as much again. Delete recordings in the interface to free the space. They are kept in the user cache directory; choose another with `-data`.
 - The tool has no authentication: keep it on the local address.
 
